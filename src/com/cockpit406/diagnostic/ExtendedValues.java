@@ -27,6 +27,23 @@ public final class ExtendedValues {
                 double value=module.equals("abs5")?((raw&0xff00)>28?(raw-28)/16.0:0):(raw>21?raw/16.0:0);
                 out.append('\n').append(names[i]).append(" : ").append(String.format(Locale.FRANCE,"%.2f",value)).append(" km/h (conversion à valider)");
             }
+        } else if((module.equals("abs5")||module.equals("abs53"))&&group.equals("group2")) {
+            if(data.length<6||data[0]!=0x11||data[1]!=2)throw new IOException("Entrées ABS incomplètes ou autre groupe");
+            // LECTURE_ENTREE (07 02). CAL107 TRAME025800, table at 0x4127E0:
+            // CONTFEUSTOP byte 2, ETATRELAISVANNE byte 5, 1 when non-zero.
+            // CAL4 _PEDALEFREIN58 byte 2 and _ETATRELAIS149 byte 5, same test.
+            // Texts for type 107: PP2000 screen MESUREPARAMETRE2 and its
+            // discrete values. Type 4 has no screen: no borrowed wording.
+            boolean pedal=data[2]!=0,relay=data[5]!=0;
+            if(module.equals("abs53")) {
+                out.append("\nÉtat pédale de frein : ").append(pedal?"appuyée":"repos");
+                out.append("\nRelais électrovannes : ").append(relay?"12 V":"non alimenté");
+            } else {
+                out.append("\nPédale de frein : ").append(pedal?"1":"0");
+                out.append("\nÉtat relais : ").append(relay?"1":"0");
+                out.append("\n(1 = octet non nul ; PP2000 ne nomme pas ces états pour l’ABS 5)");
+            }
+            out.append("\nLecture à confirmer sur la voiture : appuyer puis relâcher la pédale de frein.");
         } else if(module.equals("suspension")&&group.equals("group1")) {
             if(data.length<14)throw new IOException("Paramètres Denso incomplets");
             // CAL73 _VITESSEVEHICULE631 explicitly swaps the 16-bit word at 1.

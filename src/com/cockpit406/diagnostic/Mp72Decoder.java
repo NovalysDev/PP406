@@ -25,6 +25,10 @@ public final class Mp72Decoder {
             out.put("air_r_c",u(data,15)*0.75-48);
             out.put("map_mbar",u(data,16)*4.43);
             out.put("idle_steps",(double)u(data,17));
+        }else if(group==0xc2){
+            if(data.length<8)throw new IllegalArgumentException("Groupe MP7.2 C2 incomplet");
+            // CAL13 _TENSIONSONDE : LECTURE_PARAM_2, byte 7 × 4,902 mV (PP406-CAL/mesures_fonctions.py).
+            out.put("oxygen_mv",u(data,7)*4.902);
         }else if(group==0xc4){
             if(data.length<20)throw new IllegalArgumentException("Groupe MP7.2 C4 incomplet");
             out.put("speed_kmh",u(data,19)*1.113);
@@ -37,7 +41,8 @@ public final class Mp72Decoder {
         {"ecu_mv","Tension UCE","mV","0"},{"throttle_deg","Papillon","°","1"},
         {"throttle_mv","Potentiomètre papillon","mV","0"},{"coolant_r_c","Température eau","°C","1"},
         {"air_r_c","Température admission","°C","1"},{"map_mbar","Pression admission","mbar","0"},
-        {"idle_steps","Position moteur pas à pas","pas","0"},{"speed_kmh","Vitesse véhicule","km/h","1"}
+        {"idle_steps","Position moteur pas à pas","pas","0"},{"speed_kmh","Vitesse véhicule","km/h","1"},
+        {"oxygen_mv","Tension sonde","mV","0"}
     };
     public static EngineValueGuide.Help help(String key){
         EngineValueGuide.Help common=EngineValueGuide.help(key);
