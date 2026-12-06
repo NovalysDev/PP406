@@ -13,6 +13,8 @@ public final class MixtureEstimate {
 
     public static final double SWITCH_MV = 450, LEAN_MV = 200, RICH_MV = 700, FULL_SCALE_MV = 900;
     public static final long WINDOW_MS = 5000;
+    /** Papillon au-delà duquel un mélange riche est attendu (accélération) ; ancien seuil de l'alerte moteur froid, gardé ici. */
+    public static final double LOAD_THROTTLE_DEG = 35;
     private static final int MIN_SAMPLES = 4;
 
     private final ArrayDeque<long[]> samples = new ArrayDeque<>();
@@ -45,7 +47,7 @@ public final class MixtureEstimate {
         }
         average = sum / (double) samples.size();
         boolean decel = throttleDeg != null && throttleDeg < 1 && rpm != null && rpm > 1300;
-        boolean load = throttleDeg != null && throttleDeg >= ColdEngineAdvice.HARD_THROTTLE_DEG;
+        boolean load = throttleDeg != null && throttleDeg >= LOAD_THROTTLE_DEG;
         if (crossings > 0) kind = Kind.BALANCED;
         else if (average < LEAN_MV) kind = decel ? Kind.LEAN_DECEL : Kind.LEAN;
         else if (average > RICH_MV) kind = load ? Kind.RICH_LOAD : Kind.RICH;

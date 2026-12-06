@@ -13,6 +13,10 @@ import java.util.Map;
  * Calculateurs sans consommation : MP7.2 (CAL13), MP7.3 (CAL12), MM1AP (CAL29) et SL96 (CAL49) n'ont pas de temps
  * d'injection dans leurs trames PP2000. Le Sagem S2000P (CAL205/422) en a un, mais ses codes moteur cités (LFY, 6FZ, NFZ,
  * LFZ, KFW) sont des 1.4 à 1.8 dont le débit d'injecteur n'est pas connu ici : il n'est pas estimé.
+ *
+ * Bosch ME7.4.6 (CAL184, V6 ES9J4S 210 ch) : régime en C0/C4 position 7 (× 40), vitesse en C4 position 25 (× 1,25),
+ * mais PP2000 convertit TEMPS_INJECTION (C0 position 11, C4 position 12) par pas de 256/75 = 3,41 ms : trop grossier
+ * pour une consommation. Pas d'estimation tant qu'une trame réelle n'a pas été comparée à l'ordinateur de bord.
  */
 public final class EngineFrameDecoder {
     private EngineFrameDecoder() {}
@@ -36,6 +40,10 @@ public final class EngineFrameDecoder {
     public static final double EW10J4_CC_PER_MIN = Double.parseDouble(FuelEconomy.INJECTORS_406_COUPE[1][3]);
     /** Litres par (ms d'injection × tour moteur) sur le 2.0 EW10J4. */
     public static final double EW10J4_FACTOR = EW10J4_CC_PER_MIN / 1000.0 / 60000.0 * PETROL_4CYL_INJECTIONS_PER_REV;
+    /** Débit des injecteurs du 2.2 EW12J4 (Sagem 01F004A, PSA 1984 E4), tableau fourni par le propriétaire. */
+    public static final double EW12J4_CC_PER_MIN = Double.parseDouble(FuelEconomy.INJECTORS_406_COUPE[2][3]);
+    /** Litres par (ms d'injection × tour moteur) sur le 2.2 EW12J4. */
+    public static final double EW12J4_FACTOR = EW12J4_CC_PER_MIN / 1000.0 / 60000.0 * PETROL_4CYL_INJECTIONS_PER_REV;
     /** Les trames sont lues l'une après l'autre (jusqu'à 9 groupes) : un tour complet peut durer plusieurs secondes. */
     public static final long GENERIC_MAX_GAP_MS = 8000;
 
@@ -46,8 +54,14 @@ public final class EngineFrameDecoder {
     public static final Engine MM48P = new Engine("mm48p", "2.0 16V EW10J4 · Magneti Marelli 4.8P", EW10J4_FACTOR,
         "estimation · temps d’injection lu au calculateur 4.8P, injecteurs Bosch 0 280 156 328, 201 cm³/min", GENERIC_MAX_GAP_MS);
 
+    /** CAL216 cite 3FZ (2.2 EW12J4) ; PP2000 associe le 3FZ des 406 au 4MP2 (MENU_DEF D9, D92000, D92001). */
+    public static final Engine MM4MP2 = new Engine("mm4mp2", "2.2 EW12J4 · Magneti Marelli 4MP2", EW12J4_FACTOR,
+        "estimation · temps d’injection lu au calculateur 4MP2, injecteurs Sagem 01F004A, 205 cm³/min", GENERIC_MAX_GAP_MS);
+
     static final double DIESEL_RPM_PER_BIT = 32.12549, MG_PER_BIT = 0.39216;
     static final double MM48P_RPM_PER_BIT = 32, MM48P_MS_PER_BIT = 0.39;
+    /** Table de conversion construite par CAL216 (fonction 0x423d1c) : régime × 32, TPSINJECTION × 0,39 ms, vitesse brut + 2. */
+    static final double MM4MP2_RPM_PER_BIT = 32, MM4MP2_MS_PER_BIT = 0.39, MM4MP2_SPEED_OFFSET_KMH = 2;
 
     public static boolean supports(int profileId) { return engine(profileId) != null; }
 
@@ -55,6 +69,7 @@ public final class EngineFrameDecoder {
         switch (profileId) {
             case 168: case 207: case 468: return EDC15C2;
             case 97: return MM48P;
+            case 216: return MM4MP2;
             default: return null;
         }
     }
@@ -62,6 +77,7 @@ public final class EngineFrameDecoder {
     public static Engine engine(String key) {
         if (EDC15C2.key.equals(key)) return EDC15C2;
         if (MM48P.key.equals(key)) return MM48P;
+        if (MM4MP2.key.equals(key)) return MM4MP2;
         return null;
     }
 
@@ -91,6 +107,15 @@ public final class EngineFrameDecoder {
             else if (frame == 0xc4 && data.length > 7) {
                 out.put("rpm", u(data, 2) * MM48P_RPM_PER_BIT); out.put("injection_ms", u(data, 7) * MM48P_MS_PER_BIT);
                 if (data.length > 20) out.put("speed_kmh", (double) u(data, 20));
+            }
+        } else if (profileId == 216) {
+            // CAL216 : TRAMEMC0 (21 C0 80 01) régime position 7 et TPSINJECTION position 11 ; TRAMEMC4 (21 C4 80 01)
+            // régime 7, TPSINJECTION 12, VITESSEVEHICULE 25. PP2000 ajoute 2 km/h à la vitesse (enregistrement 0x46) ;
+            // un brut nul reste 0 pour ne pas compter de distance à l'arrêt.
+            if (frame == 0xc0 && data.length > 6) { out.put("rpm", u(data, 2) * MM4MP2_RPM_PER_BIT); out.put("injection_ms", u(data, 6) * MM4MP2_MS_PER_BIT); }
+            else if (frame == 0xc4 && data.length > 7) {
+                out.put("rpm", u(data, 2) * MM4MP2_RPM_PER_BIT); out.put("injection_ms", u(data, 7) * MM4MP2_MS_PER_BIT);
+                if (data.length > 20) { int raw = u(data, 20); out.put("speed_kmh", raw == 0 ? 0.0 : raw + MM4MP2_SPEED_OFFSET_KMH); }
             }
         } else {
             // CAL207 / CAL468 : LECTURE_PARAM_4 (C4) régime position 7 et vitesse position 25 ; LECTURE_PARAM_8 (C8) régime position 7 et DEBITCONSIGNE position 10.

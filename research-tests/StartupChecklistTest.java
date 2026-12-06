@@ -49,7 +49,7 @@ public final class StartupChecklistTest {
 
         // Défauts réels : air permanent, eau fugitif, injecteur, bobine, batterie, code inconnu.
         c.begin();
-        List<String> codes = Arrays.asList("110b", "2111", "160c", "170a", "1d0c", "1154", "6d09");
+        List<String> codes = Arrays.asList("110b", "2111", "160c", "170a", "1d0c", "1154", "1f77");
         c.faults(REF, codes, 0);
         check(status(c, "air") == Status.ERROR, "sonde air : défaut permanent");
         check(status(c, "coolant") == Status.FUGITIVE, "sonde eau : défaut fugitif");
@@ -58,15 +58,20 @@ public final class StartupChecklistTest {
         check(status(c, "battery") == Status.ERROR, "tension batterie");
         check(status(c, "lambda") == Status.ERROR, "sonde à oxygène");
         check(status(c, "map") == Status.OK && status(c, "rpm") == Status.OK, "organes sans défaut");
-        check(status(c, "other") == Status.UNKNOWN, "6D09 inconnu → Autres défauts");
+        check(status(c, "other") == Status.UNKNOWN, "1F77 inconnu → Autres défauts");
         check(c.lines().size() == 14, "ligne « Autres défauts » ajoutée");
         check(c.engineLight() && c.batteryLight(), "témoins moteur et batterie allumés");
-        check(c.details().contains("6D09 · code inconnu de PP406"), "code inconnu cité");
+        check(c.details().contains("1F77 · code inconnu de PP406"), "code inconnu cité");
 
         // Défaut fugitif seul : pas de témoin moteur.
         c.begin();
         c.faults(REF, Arrays.asList("210b"), 0);
         check(status(c, "air") == Status.FUGITIVE && !c.engineLight(), "fugitif : témoin éteint");
+
+        // 6D09 lu sur la voiture le 05/12 : PP2000 ignore le bit 0x40 → 2D09, tension batterie - cohérence, fugitif.
+        c.begin();
+        c.faults(REF, Arrays.asList("6d09"), 0);
+        check(status(c, "battery") == Status.FUGITIVE && c.lines().size() == 13, "6D09 : batterie fugitif, pas « Autres »");
 
         // Autre référence de calculateur : rien n'est rangé, tout part dans « Autres ».
         c.begin();

@@ -136,6 +136,9 @@ public final class EngineValueGuide {
             case "load_ms":return new Help("Champ de charge exprimé en millisecondes dans le relevé actuel. Il ne représente pas un pourcentage de charge normalisé.",
                 "Signification et plage officielle à confirmer pour ce champ. Aucune alerte chiffrée n’est activée.",
                 "Recouper avec le régime, la pression d’admission et le temps d’injection. Ne pas appliquer à ce champ des seuils de charge OBD exprimés en pourcentage.");
+            case "gear":return new Help("Rapport engagé tel que le calculateur moteur MP7.0 le calcule (N = point mort, 1re à 5e). Boîte manuelle seulement.",
+                "Position et libellés relevés dans le script LEXIA du MP7.0 de PP2000 (page CAPTEURS, « Rapport BV »). Recoupé sur les trajets enregistrés de la voiture : chaque rapport correspond à un rapport vitesse/régime constant (environ 8, 14,5, 22, 29 et 36 km/h pour 1 000 tr/min).",
+                "Le calculateur déduit le rapport de la vitesse et du régime : embrayage enfoncé ou au changement de rapport, la valeur peut être fausse un court instant. Ce n’est pas un capteur de boîte.");
             default:return new Help("Paramètre non documenté.","Référence manquante.","Identifier le calculateur et la définition exacte du paramètre avant de l’interpréter.");
         }
     }

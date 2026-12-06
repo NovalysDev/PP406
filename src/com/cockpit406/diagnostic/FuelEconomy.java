@@ -11,7 +11,11 @@ import java.util.Map;
  * Estimation de départ du V6 : injecteurs Bosch 0 280 155 613 (PSA 1984 A3), 182 cm³/min à 3 bars (catalogues : 176 à 182,
  * référence donnée par le propriétaire), 6 injecteurs, une injection par injecteur et par cycle (commande par paires
  * 1/5, 2/6, 3/4, cylindres à un tour d'écart). Le temps mort d'ouverture n'est pas connu : l'estimation est affichée
- * avec « ≈ » jusqu'au réglage sur un repère réel (moyenne de l'ordinateur de bord sur un trajet, ou litres d'un plein).
+ * avec « ≈ » jusqu'au réglage sur un repère réel (moyenne de l'ordinateur de bord ou de l'OBD2 sur un trajet, ou litres d'un plein).
+ * Le calculateur commande les injecteurs par paires sur trois sorties (documentation Citroën MP7.0, B1HA2BP0) ; le document ne dit pas
+ * si chaque paire injecte une fois par cycle ou à chaque tour. Sur les trajets enregistrés de la 406 (15/11 et 05/12/2026),
+ * l'hypothèse « une fois par cycle » donne 6,5 à 7,0 L/100 de moyenne : si le calculateur injecte à chaque tour, la vraie
+ * consommation est le double. Le réglage sur un repère réel corrige les deux cas.
  */
 public final class FuelEconomy {
     /** Au-delà de cet écart entre deux mesures, l'intervalle n'est pas compté (lecture interrompue). */
@@ -176,14 +180,23 @@ public final class FuelEconomy {
 
     /** Réglage sur la moyenne affichée par l'ordinateur de bord, remis à zéro au départ de ce trajet. */
     public Result calibrateWithComputer(double averageL100, String date) {
+        return calibrateWithReference(averageL100, "ordinateur de bord", "l’ordinateur de bord", date);
+    }
+
+    /**
+     * Réglage sur une moyenne de référence remise à zéro au départ de ce trajet : ordinateur de bord, ou appli OBD2
+     * (demande du propriétaire du 06/12/2026 : afficher la même consommation que l'OBD2).
+     * reference = nom enregistré dans la source du réglage ; shownAs = même nom dans une phrase (« l’OBD2 »).
+     */
+    public Result calibrateWithReference(double averageL100, String reference, String shownAs, String date) {
         if (!(averageL100 >= INPUT_MIN_L100 && averageL100 <= INPUT_MAX_L100))
             return new Result(false, "Moyenne à vérifier : tape la valeur affichée, par exemple 9,4.");
         if (tripKm < MIN_COMPUTER_KM)
             return new Result(false, String.format(Locale.FRANCE, "Trajet trop court : %.1f km lus. Roule au moins %.0f km avec PP406 branchée.", tripKm, MIN_COMPUTER_KM));
         if (tripPulse <= 0) return new Result(false, "Aucune injection lue pendant ce trajet.");
         factor = averageL100 * tripKm / 100 / tripPulse;
-        source = "ordinateur de bord · " + date;
-        return new Result(true, String.format(Locale.FRANCE, "Réglée sur %.1f L/100 pour %.1f km lus. PP406 affichera désormais la même consommation que l’ordinateur de bord.", averageL100, tripKm));
+        source = reference + " · " + date;
+        return new Result(true, String.format(Locale.FRANCE, "Réglée sur %.1f L/100 pour %.1f km lus. PP406 affichera désormais la même consommation que %s.", averageL100, tripKm, shownAs));
     }
 
     /**

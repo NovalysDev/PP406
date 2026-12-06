@@ -7,7 +7,7 @@ public final class MeasurementPages {
         "rpm","speed_kmh","battery_v","coolant_r_c",
         "map_mbar","throttle_deg","injection_ms","load_ms",
         "air_r_c","outside_c","throttle_mv","oxygen_mv",
-        "idle_duty_pct","canister_duty_pct"
+        "idle_duty_pct","canister_duty_pct","gear"
     };
     public static final int NEEDLE_STRIP_HEIGHT_DP=112;
     // En bas des compteurs : la sonde à oxygène est remplacée par le temps d'injection (le mélange a sa propre barre).

@@ -37,11 +37,21 @@ public final class EcuFaults {
         if(out.length()>0)out.append("\n\n");
         out.append(code).append('\n').append(description);
     }
+    /**
+     * Clé de table d'un code MP7.0 lu. PP2000 (COMMVEH.DLL Defaut_PSA2_LEXIA, 0x45399a) ne lit dans le premier octet que
+     * le numéro de défaut (bits 0x0F) et l'état (bits 0x30 : 0x10 permanent, 0x20 fugitif) ; les bits 0x40 et 0x80 sont
+     * ignorés. Un code lu 6D09 se décode donc comme 2D09. Le code exact reste celui de la table s'il y figure.
+     */
+    static String motorKey(String code) {
+        String c=code.toLowerCase(Locale.ROOT);
+        if(table("motor",false).containsKey(c)||!c.matches("[0-9a-f]{4}"))return c;
+        return String.format(Locale.ROOT,"%02x",Integer.parseInt(c.substring(0,2),16)&0x3f)+c.substring(2);
+    }
     /** Libellés possibles d'un code moteur lu (plusieurs si la table dépend de la variante) ; vide si le code est inconnu. */
     public static List<String> motorLabels(String reference,String code) {
         List<String> out=new ArrayList<>();
         if(!"0261204407".equals(reference)||code==null)return out;
-        String internal=table("motor",false).get(code.toLowerCase(Locale.ROOT));
+        String internal=table("motor",false).get(motorKey(code));
         if(internal==null)return out;
         for(String option:internal.split("\\|")) {
             String text=table("motor",true).get(option);
@@ -52,8 +62,13 @@ public final class EcuFaults {
     public static String motor(String reference,List<String> codes) {
         if(codes.isEmpty())return "Aucun défaut retourné par le calculateur.";
         StringBuilder result=new StringBuilder();
-        for(String code:codes)append(result,code.toUpperCase(Locale.ROOT),
-            "0261204407".equals(reference)?description("motor",code.toLowerCase(Locale.ROOT)):"Description indisponible pour cette référence moteur.");
+        for(String code:codes){
+            String key="0261204407".equals(reference)?motorKey(code):null;
+            String text=key==null?"Description indisponible pour cette référence moteur.":description("motor",key);
+            if(key!=null&&!key.equals(code.toLowerCase(Locale.ROOT))&&!text.startsWith("Description non confirmée"))
+                text+="\nLu "+code.toUpperCase(Locale.ROOT)+", décodé comme "+key.toUpperCase(Locale.ROOT)+" : PP2000 ignore les bits 0x40 et 0x80 du premier octet.";
+            append(result,code.toUpperCase(Locale.ROOT),text);
+        }
         return result.toString();
     }
     public static boolean complete(String module,byte[] data) {

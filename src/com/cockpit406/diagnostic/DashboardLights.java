@@ -10,17 +10,19 @@ import android.view.View;
 
 /**
  * Témoins comme sur un tableau de bord : toujours visibles, gris quand ils sont éteints, en couleur quand ils s'allument.
- * Liaison LEXIA (vert), moteur froid (flocon bleu), défaut moteur (orange), batterie (rouge).
+ * Liaison LEXIA (vert), moteur froid (flocon bleu), défaut moteur (orange), batterie (vert si la tension est correcte, rouge sinon).
  */
 public final class DashboardLights extends View {
     public static final int LINK = 0, COLD = 1, ENGINE = 2, BATTERY = 3, COUNT = 4;
     private static final int OFF = Color.rgb(58, 70, 76);
-    private static final int[] LIT = {Color.rgb(90, 220, 110), SnowflakeView.ICE_BLUE, Color.rgb(255, 176, 40), Color.rgb(255, 72, 60)};
+    public static final int GREEN = Color.rgb(90, 220, 110), RED = Color.rgb(255, 72, 60);
+    private static final int[] LIT = {GREEN, SnowflakeView.ICE_BLUE, Color.rgb(255, 176, 40), RED};
     private static final String[] NAMES = {"Liaison LEXIA", "Moteur froid", "Défaut moteur", "Batterie"};
 
     public interface Listener { void tapped(int light); }
 
     private final boolean[] lit = new boolean[COUNT];
+    private final int[] colors = LIT.clone();
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG), glow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private Listener listener;
@@ -40,16 +42,25 @@ public final class DashboardLights extends View {
 
     public boolean isLit(int light) { return lit[light]; }
 
-    public void set(int light, boolean on) {
-        if (lit[light] == on) return;
+    public void set(int light, boolean on) { set(light, on, colors[light]); }
+
+    /** Allume ou éteint un témoin avec sa couleur (le témoin batterie passe du vert au rouge). */
+    public void set(int light, boolean on, int color) {
+        if (lit[light] == on && colors[light] == color) return;
         lit[light] = on;
+        colors[light] = color;
         updateDescription();
         invalidate();
     }
 
+    public int color(int light) { return colors[light]; }
+
     private void updateDescription() {
         StringBuilder text = new StringBuilder("Témoins : ");
-        for (int i = 0; i < COUNT; i++) text.append(NAMES[i]).append(lit[i] ? " allumé" : " éteint").append(i + 1 < COUNT ? ", " : "");
+        for (int i = 0; i < COUNT; i++) {
+            String state = !lit[i] ? " éteint" : i == BATTERY ? (colors[i] == RED ? " rouge, tension hors plage" : " vert, tension correcte") : " allumé";
+            text.append(NAMES[i]).append(state).append(i + 1 < COUNT ? ", " : "");
+        }
         setContentDescription(text);
     }
 
@@ -70,7 +81,7 @@ public final class DashboardLights extends View {
         for (int i = 0; i < COUNT; i++) {
             float cx = cell * i + cell / 2, cy = getHeight() / 2f;
             float left = cx - size / 2, top = cy - size / 2;
-            int color = lit[i] ? LIT[i] : OFF;
+            int color = lit[i] ? colors[i] : OFF;
             if (lit[i]) {
                 glow.setColor(Color.argb(46, Color.red(color), Color.green(color), Color.blue(color)));
                 canvas.drawCircle(cx, cy, size * 0.58f, glow);

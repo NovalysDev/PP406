@@ -9,12 +9,24 @@ public final class NeedleDial {
     public static final long STARTUP_HALF_MS=1400, STARTUP_HOLD_MS=2000, STARTUP_SETTLE_MS=400;
     public static final long STARTUP_DURATION_MS=2*STARTUP_HALF_MS+STARTUP_HOLD_MS+STARTUP_SETTLE_MS;
     public enum Instrument {
-        RPM("Régime moteur", "tr/min", 8000, 1000, 250),
-        SPEED("Vitesse véhicule", "km/h", 270, 20, 10);
+        RPM("Régime moteur", "tr/min", 8000, 1000, 250, RPM_RED_ZONE_START),
+        SPEED("Vitesse véhicule", "km/h", 270, 20, 10, Double.NaN),
+        /**
+         * 4 cylindres essence (2.0 EW10J4, 2.2i EW12J4) : combinés réels de 406 Coupé gradués 0–7 (× 1000), zone rouge dès 6 500
+         * (photos eBay du 06/12/2026 : 2.2i EW12J4 3FZ réf. 9644230780, 2.0 BVA réf. 9644232080). Coupure 6 500 du 2.0 (revue technique).
+         */
+        RPM_PETROL_4CYL("Régime moteur", "tr/min", 7000, 1000, 250, 6500),
+        /**
+         * HDi : combiné réel de 406 Coupé 2.2 HDi gradué 0–6 (× 1000), pointillés rouges dès 5 000 puis rouge plein jusqu'à 6 000
+         * (photo eBay du 06/12/2026, réf. 9648214780, étiquette « DI BVM »).
+         */
+        RPM_DIESEL("Régime moteur", "tr/min", 6000, 1000, 250, 5000);
         public final String title, unit;
-        public final double maximum, majorStep, minorStep;
-        Instrument(String title,String unit,double maximum,double majorStep,double minorStep){
+        public final double maximum, majorStep, minorStep, redStart;
+        public final boolean rpm;
+        Instrument(String title,String unit,double maximum,double majorStep,double minorStep,double redStart){
             this.title=title;this.unit=unit;this.maximum=maximum;this.majorStep=majorStep;this.minorStep=minorStep;
+            this.redStart=redStart;this.rpm=unit.equals("tr/min");
         }
     }
     public static final class Reading {
@@ -129,7 +141,7 @@ public final class NeedleDial {
     public static boolean majorTick(Instrument instrument,double tick){return instrument==Instrument.SPEED?tick>=30&&tick<=250&&(tick-30)%20==0:tick%instrument.majorStep==0;}
     public static String tickLabel(Instrument instrument,double tick){
         if(!majorTick(instrument,tick))return "";
-        return Integer.toString((int)(instrument==Instrument.RPM?tick/1000:tick));
+        return Integer.toString((int)(instrument.rpm?tick/1000:tick));
     }
     private static final class ScaleLabel {
         final String text;final float x,y;TextMetrics metrics;
@@ -177,20 +189,20 @@ public final class NeedleDial {
         out.circle(cx,cy,r*1.04f,0xff111a22,0,true);
         out.arc(cx,cy,r,135,270,0xff34444f,Math.max(2,height*.012f));
         out.arc(cx,cy,r*1.06f,135,270,0xff416170,Math.max(1,height*.004f));
-        if(instrument==Instrument.RPM){
-            float start=(float)angle(instrument,RPM_RED_ZONE_START);
+        if(instrument.rpm&&!Double.isNaN(instrument.redStart)){
+            float start=(float)angle(instrument,instrument.redStart);
             out.arc(cx,cy,r,start,(float)angle(instrument,instrument.maximum)-start,0xffff5858,Math.max(3,height*.018f));
         }
         for(double tick=0;tick<=instrument.maximum;tick+=instrument.minorStep){
             boolean major=majorTick(instrument,tick);
-            boolean redZone=instrument==Instrument.RPM&&tick>=RPM_RED_ZONE_START;
+            boolean redZone=instrument.rpm&&tick>=instrument.redStart;
             double a=angle(instrument,tick);float inside=r*(major?.86f:.93f);
             out.line(x(cx,inside,a),y(cy,inside,a),x(cx,r,a),y(cy,r,a),redZone?0xffff5858:major?white:muted,Math.max(1,height*(major?.007f:.0035f)));
             String label=tickLabel(instrument,tick);
             if(!label.isEmpty()&&instrument!=Instrument.SPEED)out.text(label,x(cx,r*.79f,a),y(cy,r*.79f,a)+height*.021f,Math.max(8,height*.061f),redZone?0xffff5858:muted,false);
         }
         if(instrument==Instrument.SPEED)paintSpeedLabels(out,cx,cy,r,height,muted);
-        if(instrument==Instrument.RPM)out.text("× 1000",cx,cy-r*.32f,Math.max(8,height*.046f),muted,false);
+        if(instrument.rpm)out.text("× 1000",cx,cy-r*.32f,Math.max(8,height*.046f),muted,false);
     }
     public static void paintReading(Surface out,Instrument instrument,Reading reading,float width,float height,double needleAngle){
         paintReading(out,instrument,reading,width,height,needleAngle,reading.color,reading.alpha);

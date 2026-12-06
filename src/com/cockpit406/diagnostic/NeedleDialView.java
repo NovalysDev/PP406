@@ -21,6 +21,7 @@ public final class NeedleDialView extends View {
     private double[] startupLimits;
     private boolean startupTiers;
     private boolean fastFlash;
+    private String caption;
     private Canvas canvas;
     private Bitmap face;
     private final NeedleDial.Surface surface=new NeedleDial.Surface(){
@@ -45,6 +46,8 @@ public final class NeedleDialView extends View {
         reading=next;String description=reading.description(instrument);if(!description.contentEquals(getContentDescription()))setContentDescription(description);
         if(changed||motion.movingAt(now)||colors.moving(now))postInvalidateOnAnimation();
     }
+    /** Petit texte au-dessus du centre (rapport engagé sur le compteur de vitesse) ; null pour l'effacer. */
+    public void setCaption(String value){if(!java.util.Objects.equals(value,caption)){caption=value;postInvalidateOnAnimation();}}
     public void startSelfTest(long sharedStart,double[] limits,boolean tiers){startupAt=sharedStart;startupLimits=limits.clone();startupTiers=tiers;postInvalidateOnAnimation();}
     @Override protected void onSizeChanged(int width,int height,int oldWidth,int oldHeight){super.onSizeChanged(width,height,oldWidth,oldHeight);face=null;}
     private void prepareFace(){
@@ -68,7 +71,9 @@ public final class NeedleDialView extends View {
             needleColor=NeedleDial.startupColor(instrument,angle,startupLimits,startupTiers);
             needleAlpha=NeedleDial.startupAlpha(instrument,angle,now);
         }
-        NeedleDial.paintReading(surface,instrument,shown,getWidth(),getHeight(),angle,needleColor,needleAlpha);this.canvas=null;
+        NeedleDial.paintReading(surface,instrument,shown,getWidth(),getHeight(),angle,needleColor,needleAlpha);
+        if(caption!=null&&!selfTest){float h=getHeight(),r=Math.min(getWidth()*.43f,h*.36f);surface.text(caption,getWidth()/2f,h*.49f-r*.30f,Math.max(10,h*.062f),0xffd6f139,true);}
+        this.canvas=null;
         if(flash)postInvalidateDelayed(NeedleDial.FAST_FLASH_HALF_MS);
         else if(reading.fresh&&lastSampleStamp>0&&!expired)postInvalidateDelayed(Math.max(1,3000-(now-lastSampleStamp)));
         if(selfTest||motion.movingAt(now)||colors.moving(now))postInvalidateOnAnimation();

@@ -42,7 +42,10 @@ public final class LexiaKwp {
                 if(address!=-1&&address!=a)throw new IllegalArgumentException("Adresses KWP ambiguës");address=a;
             }
             if(key.equals(initKey)){
-                if(row.charAt(0)=='C'&&value.matches("[0-9A-F]{2}"))slow=true;
+                // Le programme PP2000 P_INJ5B (protocole 12, Magneti Marelli 4MP2) écrit son adresse d'initialisation
+                // 5 bauds sur une ligne « T » au lieu de « C » ; mêmes colonnes, même réception de deux octets clés.
+                boolean fiveBaud=row.substring(25,34).equals("181N    5");
+                if((row.charAt(0)=='C'||row.charAt(0)=='T'&&fiveBaud)&&value.matches("[0-9A-F]{2}"))slow=true;
                 if((row.charAt(0)=='C'&&value.equals("--1"))||(row.charAt(0)=='D'&&value.equals("81")))fast=true;
             }
         }

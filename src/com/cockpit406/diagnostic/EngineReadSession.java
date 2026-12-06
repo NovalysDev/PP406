@@ -29,6 +29,8 @@ public final class EngineReadSession {
         void state(String message);void identity(String raw);void values(String message);void faults(String message);
         default void ready(){}
         default void measurements(int profileId,Map<String,Double> values){}
+        /** Mesures nommées de la trame (EngineMeasures) pour les compteurs et les cases. */
+        default void named(int profileId,java.util.List<EngineMeasures.Measure> measures){}
     }
     public interface Waiter {void pause(long millis)throws IOException;}
     private final Profile profile;private final Mp70Session.Transport transport;private final Listener listener;private final Waiter waiter;
@@ -107,11 +109,18 @@ public final class EngineReadSession {
         if(data.length<1||data.length>256||(data[0]&255)!=profile.faultPrefix||localMismatch) {
             listener.faults("Réponse de défauts non reconnue · aucune conclusion sur leur absence.\n"+VciUsbProtocol.hex(data));return;
         }
-        listener.faults("Réponse réelle du calculateur · décodage des codes et libellés à intégrer pour ce profil.\n"+VciUsbProtocol.hex(data));
+        // Codes et libellés relevés dans le CAL PP2000 du profil ; sinon la réponse brute, sans conclusion.
+        String decoded=EngineFaultCodes.format(profile.id,data);
+        listener.faults(decoded!=null?decoded+"\n\nRéponse brute : "+VciUsbProtocol.hex(data).toUpperCase(java.util.Locale.ROOT)
+            :"Réponse réelle du calculateur · décodage des codes et libellés à intégrer pour ce profil.\n"+VciUsbProtocol.hex(data));
     }
     private void group(String name)throws IOException {
         byte[] data=request(name,false),req=commands.get(name);
         boolean valid=profile.kwp?data.length>=3&&data[0]==0x61&&req.length>20&&data[1]==req[20]:data.length>=2&&data[0]==0x11;
+        // Autres moteurs : mesures nommées relevées dans le CAL PP2000 du profil (EngineMeasures), réponse brute gardée.
+        String named=valid&&EngineMeasures.supports(profile.id)?EngineMeasures.format(profile.id,data):null;
+        if(named!=null)listener.named(profile.id,EngineMeasures.decode(profile.id,data));
+        String shown=named!=null?name+"\n"+named+"\nBrut : "+VciUsbProtocol.hex(data):name+" · "+VciUsbProtocol.hex(data);
         if(!valid){values.put(name,name+" · réponse non reconnue : "+VciUsbProtocol.hex(data));}
         else if(profile.id==72&&identity!=null&&identity.length()==46&&identity.startsWith("ee000261204407")) {
             try{values.put(name,name+" · "+Mp70Decoder.decode(VciUsbProtocol.hex(data)).toString());}
@@ -123,9 +132,11 @@ public final class EngineReadSession {
             // Consommation des autres moteurs : seules les valeurs relevées dans les CAL PP2000 sont transmises.
             try{Map<String,Double> decoded=EngineFrameDecoder.decode(profile.id,data);if(!decoded.isEmpty())listener.measurements(profile.id,decoded);}
             catch(IllegalArgumentException ignored){}
-            values.put(name,name+" · "+VciUsbProtocol.hex(data));
-        } else values.put(name,name+" · "+VciUsbProtocol.hex(data));
-        StringBuilder text=new StringBuilder("Mesures reçues en direct · formats bruts, conversions à confirmer pour ce profil.\n\n");
+            values.put(name,shown);
+        } else values.put(name,shown);
+        StringBuilder text=new StringBuilder(EngineMeasures.supports(profile.id)
+            ?"Mesures reçues en direct · noms PSA, positions et conversions relevés dans le CAL PP2000 de ce calculateur, jamais essayés sur voiture. « brut » : le CAL ne donne pas de conversion.\n\n"
+            :"Mesures reçues en direct · formats bruts, conversions à confirmer pour ce profil.\n\n");
         for(String value:values.values())text.append(value).append("\n\n");listener.values(text.toString());
     }
     /** cycles=1 for discovery, 0 for continuous reads. Stop waits for the pending reply and known finish. */

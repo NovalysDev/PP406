@@ -75,9 +75,9 @@ final class ColdEngineOverlay extends FrameLayout {
             title.setText("Moteur froid");
             message.setText("N’accélère pas trop fort :\nc’est pour sa santé.");
             int coolant = (int) Math.round(advice.coolant());
-            detail.setText(advice.cause() == ColdEngineAdvice.Cause.RPM
-                    ? String.format(Locale.FRANCE, "Reste sous %,d tr/min · eau %d °C", ColdEngineAdvice.rpmLimit(advice.coolant()), coolant)
-                    : String.format(Locale.FRANCE, "Appuie moins fort sur l’accélérateur · eau %d °C", coolant));
+            // Même message pour un régime trop haut et pour un appui fort sur la pédale (demande du propriétaire du 06/12/2026).
+            detail.setText(String.format(Locale.FRANCE, "Reste sous %,d tr/min et appuie doucement · eau %d °C",
+                    advice.rpmLimit(), coolant));
             oil.setVisibility(GONE);
         } else if (state == ColdEngineAdvice.State.WARM_MESSAGE) {
             surround.setStroke(dp(3), LIME);

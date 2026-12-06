@@ -78,6 +78,13 @@ public final class FuelEconomyTest {
         FuelEconomy s = new FuelEconomy();
         s.restore(f.factor(), f.source(), 0, 0, -1);
         check(s.calibrated() && s.source().startsWith("ordinateur de bord"), "réglage conservé");
-        System.out.println("Consommation : réglage ordinateur de bord, plein, instantané, arrêt et trous de lecture vérifiés (synthétique).");
+
+        // Réglage sur la moyenne d'une appli OBD2 : 13,4 L/100 sur 15 km lus, le double de l'estimation à 6,07.
+        FuelEconomy o = new FuelEconomy();
+        o.beginTrip(); drive(o, 0, 600_000, 90, 4.0, 2500);
+        FuelEconomy.Result obd = o.calibrateWithReference(13.4, "OBD2", "l’OBD2", "06/12");
+        check(obd.ok && o.source().equals("OBD2 · 06/12") && obd.message.endsWith("que l’OBD2."), obd.message);
+        check(near(o.tripAverage(), 13.4, 0.01) && near(o.factor() / FuelEconomy.ESTIMATED_FACTOR, 13.4 / 6.07, 0.01), "facteur OBD2 : " + o.factor());
+        System.out.println("Consommation : réglage ordinateur de bord et OBD2, plein, instantané, arrêt et trous de lecture vérifiés (synthétique).");
     }
 }

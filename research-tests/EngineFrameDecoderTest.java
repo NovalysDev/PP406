@@ -45,6 +45,17 @@ public final class EngineFrameDecoderTest {
         check(m4.get("rpm") == 78 * 32 && near(m4.get("injection_ms"), 7.8, 1e-9) && m4.get("speed_kmh") == 110, "97 C4 : " + m4);
         check(EngineFrameDecoder.decode(97, frame(0xc4, 10, 2, 78, 7, 20)).get("speed_kmh") == null, "97 C4 courte : sans vitesse");
 
+        // MM4MP2 (2.2i 3FZ, CAL216) : mêmes octets que le 4.8P, vitesse = brut + 2 km/h (enregistrement 0x46), 0 reste 0.
+        check(EngineFrameDecoder.engine(216) == EngineFrameDecoder.MM4MP2 && EngineFrameDecoder.engine("mm4mp2") == EngineFrameDecoder.MM4MP2, "216 = MM4MP2");
+        check(!EngineFrameDecoder.supports(184), "184 ME7.4.6 : pas d'estimation (pas de 3,41 ms)");
+        Map<String, Double> k0 = EngineFrameDecoder.decode(216, frame(0xc0, 22, 2, 25, 6, 8));
+        check(k0.get("rpm") == 800 && near(k0.get("injection_ms"), 3.12, 1e-9) && !k0.containsKey("speed_kmh"), "216 C0 : " + k0);
+        Map<String, Double> k4 = EngineFrameDecoder.decode(216, frame(0xc4, 25, 2, 78, 7, 20, 20, 108));
+        check(k4.get("rpm") == 78 * 32 && near(k4.get("injection_ms"), 7.8, 1e-9) && k4.get("speed_kmh") == 110, "216 C4 : " + k4);
+        check(EngineFrameDecoder.decode(216, frame(0xc4, 25, 2, 25, 7, 8)).get("speed_kmh") == 0, "216 à l'arrêt : 0 km/h, pas 2");
+        check(EngineFrameDecoder.decode(216, frame(0xb0, 25, 2, 25)).isEmpty(), "216 B0 (état calculateur) : rien");
+        check(near(EngineFrameDecoder.EW12J4_FACTOR, 205 * 2 / 1000.0 / 60000.0, 1e-15), "facteur EW12J4 : " + EngineFrameDecoder.EW12J4_FACTOR);
+
         // Réponse négative ou trop courte : refusée.
         boolean refused = false;
         try { EngineFrameDecoder.decode(207, new byte[]{0x7f, 0x21, 0x12}); } catch (IllegalArgumentException e) { refused = true; }
