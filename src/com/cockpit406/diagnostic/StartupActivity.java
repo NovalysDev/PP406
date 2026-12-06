@@ -1,6 +1,7 @@
 package com.cockpit406.diagnostic;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -18,11 +19,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -46,6 +49,7 @@ public final class StartupActivity extends Activity {
     private Uri garageLink;
     private Runnable autoOpen,retry;
     private ConnectionTimeline connectionTimeline;
+    private final OfflineAccess offlineAccess=new OfflineAccess();
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context context,Intent intent){
             String action=intent.getAction();
@@ -165,6 +169,9 @@ public final class StartupActivity extends Activity {
         Button update=new Button(this);update.setAllCaps(false);update.setText("Mises à jour · vérifier / installer");
         update.setOnClickListener(v->AppUpdates.show(this,()->probing||DiagnosticLease.held()||FaultMonitorService.active()));
         panel.addView(update,new LinearLayout.LayoutParams(-1,dp(50)));
+        Button offline=new Button(this);offline.setAllCaps(false);offline.setText("Entrer sans la valise · code");
+        offline.setOnClickListener(v->askOfflineCode());
+        panel.addView(offline,new LinearLayout.LayoutParams(-1,dp(50)));
         TextView foot=label("Contrôle de la sonde uniquement · aucune commande envoyée à la voiture",12,MUTED,false);
         foot.setGravity(Gravity.CENTER);LinearLayout.LayoutParams footParams=new LinearLayout.LayoutParams(-1,-2);footParams.topMargin=dp(18);
         right.addView(foot,footParams);
@@ -289,7 +296,7 @@ public final class StartupActivity extends Activity {
             if(!headline.contentEquals(status.getText()))status.setText(headline);
             if(!explanation.contentEquals(detail.getText()))detail.setText(explanation);
             status.setTextColor(frame.stage==ConnectionTimeline.Stage.DETECTING?WHITE:LIME);
-            if(frame.complete){autoOpen=null;openDiagnostic();return;}
+            if(frame.complete){autoOpen=null;openDiagnostic("lexia");return;}
             handler.postDelayed(this,16);
         }};
         handler.post(autoOpen);
@@ -305,14 +312,35 @@ public final class StartupActivity extends Activity {
                 if(started<0)started=now;
                 long elapsed=now-started;
                 connectionBar.setProgress((int)(Math.min(5000,elapsed)*1000/5000));
-                if(elapsed>=5000){autoOpen=null;openDiagnostic();return;}
+                if(elapsed>=5000){autoOpen=null;openDiagnostic("surveillance");return;}
                 handler.postDelayed(this,Math.min(16,5000-elapsed));
             }
         };
         handler.post(autoOpen);
     }
-    private void openDiagnostic(){
-        if(destroyed||opened)return;opened=true;generation++;cancelAutoOpen();
+    /** Ouvre PP406 sans la LEXIA, après le code du propriétaire. */
+    private void askOfflineCode(){
+        if(destroyed||opened)return;
+        // setSingleLine() remet un affichage en clair : on le fait avant, puis on force le masquage par des points.
+        EditText field=new EditText(this);field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        field.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());field.setHint("Code");
+        LinearLayout box=new LinearLayout(this);box.setPadding(dp(24),dp(8),dp(24),0);box.addView(field,new LinearLayout.LayoutParams(-1,-2));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Entrer sans la valise")
+            .setMessage("PP406 s’ouvre sans la LEXIA. Pour lire la voiture, il faudra brancher la valise.")
+            .setView(box).setNegativeButton("Annuler",null).setPositiveButton("Valider",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            long now=SystemClock.elapsedRealtime();
+            OfflineAccess.Result result=offlineAccess.attempt(field.getText().toString(),now);
+            if(result==OfflineAccess.Result.ACCEPTED){dialog.dismiss();cancelRetry();openDiagnostic("code");return;}
+            field.setText("");
+            field.setError(result==OfflineAccess.Result.LOCKED?"Trop d’essais · réessaie dans "+offlineAccess.secondsLeft(now)+" s":"Code incorrect");
+        }));
+        dialog.show();
+    }
+    private void openDiagnostic(String cause){
+        if(destroyed||opened)return;opened=true;
+        android.util.Log.i("PP406","Ouverture du diagnostic · "+cause);generation++;cancelAutoOpen();
         startActivity(new Intent(this,UsbDiagnosticActivity.class).setData(garageLink).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP));finish();
     }
     @Override protected void onDestroy(){

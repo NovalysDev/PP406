@@ -37,6 +37,18 @@ public final class EcuFaults {
         if(out.length()>0)out.append("\n\n");
         out.append(code).append('\n').append(description);
     }
+    /** Libellés possibles d'un code moteur lu (plusieurs si la table dépend de la variante) ; vide si le code est inconnu. */
+    public static List<String> motorLabels(String reference,String code) {
+        List<String> out=new ArrayList<>();
+        if(!"0261204407".equals(reference)||code==null)return out;
+        String internal=table("motor",false).get(code.toLowerCase(Locale.ROOT));
+        if(internal==null)return out;
+        for(String option:internal.split("\\|")) {
+            String text=table("motor",true).get(option);
+            if(text!=null&&!out.contains(text))out.add(text);
+        }
+        return out;
+    }
     public static String motor(String reference,List<String> codes) {
         if(codes.isEmpty())return "Aucun défaut retourné par le calculateur.";
         StringBuilder result=new StringBuilder();

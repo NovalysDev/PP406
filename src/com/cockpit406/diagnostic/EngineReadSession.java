@@ -119,6 +119,11 @@ public final class EngineReadSession {
         } else if(profile.id==13){
             try{Map<String,Double> decoded=Mp72Decoder.decode(data);listener.measurements(profile.id,decoded);values.put(name,name+" · "+VciUsbProtocol.hex(data));}
             catch(IllegalArgumentException e){values.put(name,name+" · "+VciUsbProtocol.hex(data)+" · "+e.getMessage());}
+        } else if(EngineFrameDecoder.supports(profile.id)){
+            // Consommation des autres moteurs : seules les valeurs relevées dans les CAL PP2000 sont transmises.
+            try{Map<String,Double> decoded=EngineFrameDecoder.decode(profile.id,data);if(!decoded.isEmpty())listener.measurements(profile.id,decoded);}
+            catch(IllegalArgumentException ignored){}
+            values.put(name,name+" · "+VciUsbProtocol.hex(data));
         } else values.put(name,name+" · "+VciUsbProtocol.hex(data));
         StringBuilder text=new StringBuilder("Mesures reçues en direct · formats bruts, conversions à confirmer pour ce profil.\n\n");
         for(String value:values.values())text.append(value).append("\n\n");listener.values(text.toString());

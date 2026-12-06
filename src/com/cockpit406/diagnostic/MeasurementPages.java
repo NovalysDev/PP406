@@ -10,7 +10,8 @@ public final class MeasurementPages {
         "idle_duty_pct","canister_duty_pct"
     };
     public static final int NEEDLE_STRIP_HEIGHT_DP=112;
-    private static final String[] NEEDLE_KEYS={"coolant_r_c","oxygen_mv","outside_c","air_r_c"};
+    // En bas des compteurs : la sonde à oxygène est remplacée par le temps d'injection (le mélange a sa propre barre).
+    private static final String[] NEEDLE_KEYS={"coolant_r_c","injection_ms","outside_c","air_r_c"};
     public static String[] keys(){return KEYS.clone();}
     public static String[] needleKeys(){return NEEDLE_KEYS.clone();}
     public static boolean secondary(String key){return key.equals("air_s_c")||key.equals("coolant_s_c");}

@@ -95,6 +95,8 @@ public final class UsbDiagnosticActivity extends Activity {
     private boolean faultResultsRequested,faultResultsReady;
     private TextView vehicleSupport;
     private String recognizedReference;
+    /** Le calculateur moteur a répondu avec une autre référence que le MP7.0 du V6 ES9J4. */
+    private boolean otherMotorEcu;
     private String recognizedOtherReference,activeModule="motor",pendingModule="motor";
     private String pendingProfile="motor",activeProfile="motor";
     private TextView otherReadingView;
@@ -143,9 +145,24 @@ public final class UsbDiagnosticActivity extends Activity {
     private Button chronoLapButton;
     private BatteryOverlay batteryOverlay;
     private TabletBatteryWarning batteryWarning;
+    private final ColdEngineAdvice coldAdvice=new ColdEngineAdvice();
+    private final MixtureEstimate mixture=new MixtureEstimate();
+    private ColdEngineOverlay coldOverlay;
+    private SnowflakeView coldSnowflake;
+    private final StartupChecklist startupChecklist=new StartupChecklist();
+    private StartupChecklistView checklistView;
+    private DashboardLights dashboardLights;
+    private LinearLayout dashboardColumn;
+    private final FuelEconomy fuelEconomy=new FuelEconomy();
+    /** Moteur dont la consommation est suivie : null = V6 ES9J4 (Bosch MP7.0), sinon un calculateur décrit dans EngineFrameDecoder. */
+    private EngineFrameDecoder.Engine fuelEngine;
+    private TextView fuelBig,fuelSmall;
+    private MixtureStrip mixtureStrip;
+    private android.speech.tts.TextToSpeech voice;
+    private boolean voiceReady;
     private final Map<TextView,Integer> colorTargets=new java.util.IdentityHashMap<>();
     private final Map<TextView,android.animation.ValueAnimator> colorAnimations=new java.util.IdentityHashMap<>();
-    private final Runnable backupTicker=new Runnable(){public void run(){TripBackups.kick(UsbDiagnosticActivity.this,liveRecording,null);if(!destroyed)handler.postDelayed(this,30000);}};
+    private final Runnable backupTicker=new Runnable(){public void run(){saveFuelEconomy();TripBackups.kick(UsbDiagnosticActivity.this,liveRecording,null);if(!destroyed)handler.postDelayed(this,30000);}};
     private ClubBridge.Catalog clubCatalog;
     private String clubStatus="Catalogue Club non chargé",selectedCarId="",diagnosticCarId="";
     private String vehicleVin="",vehicleDam="";
@@ -292,7 +309,7 @@ public final class UsbDiagnosticActivity extends Activity {
         }
     }
     @Override protected void onPause() {
-        resumed = false;
+        resumed = false;saveFuelEconomy();
         chrono.cancel();
         if(gpsSpeed!=null)gpsSpeed.stop();
         RemoteUpdatesService.visible=false;
@@ -309,6 +326,7 @@ public final class UsbDiagnosticActivity extends Activity {
         if(scanEquipmentDialog!=null){scanEquipmentDialog.dismiss();scanEquipmentDialog=null;}
         if(batteryWarning!=null)batteryWarning.close();
         if(gpsSpeed!=null)gpsSpeed.stop();
+        if(voice!=null){voice.shutdown();voice=null;voiceReady=false;}
         for(android.animation.ValueAnimator animation:colorAnimations.values())animation.cancel();
         unregisterReceiver(receiver); super.onDestroy();
     }
@@ -341,13 +359,18 @@ public final class UsbDiagnosticActivity extends Activity {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);root.setPadding(dp(8),dp(6),dp(8),dp(6));setContentView(root);
         LinearLayout content=root;
+        coldOverlay=new ColdEngineOverlay(this);
+        ((FrameLayout)findViewById(android.R.id.content)).addView(coldOverlay,new FrameLayout.LayoutParams(-1,-1));
         batteryOverlay=new BatteryOverlay(this);
         ((FrameLayout)findViewById(android.R.id.content)).addView(batteryOverlay,new FrameLayout.LayoutParams(-1,-1));
+        initVoice();
         boolean compactTop=getResources().getConfiguration().screenWidthDp<1000;
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);content.addView(top,new LinearLayout.LayoutParams(-1,dp(50)));
         Button menu=button("PP406 ☰\n"+BuildInfo.VERSION,v->showMainMenu());menu.setTextSize(14);top.addView(menu,new LinearLayout.LayoutParams(dp(compactTop?110:148),-1));
         LinearLayout state=new LinearLayout(this);state.setOrientation(LinearLayout.VERTICAL);state.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(state,new LinearLayout.LayoutParams(0,-1,1));
+        coldSnowflake=new SnowflakeView(this);coldSnowflake.setVisibility(View.GONE);coldSnowflake.setOnClickListener(v->showColdEngineHelp());
+        top.addView(coldSnowflake,new LinearLayout.LayoutParams(dp(46),dp(46)));
         status=text("Aucune connexion",13,AMBER);status.setMaxLines(1);status.setEllipsize(android.text.TextUtils.TruncateAt.END);state.addView(status);
         age=text("diagnostique · aucune mesure",11,MUTED);age.setMaxLines(1);state.addView(age);
         start=button("▶ Scan",v->connectGlobal());start.setContentDescription("Lancer manuellement le scan des calculateurs");top.addView(start,new LinearLayout.LayoutParams(dp(compactTop?120:158),-1));
@@ -379,7 +402,24 @@ public final class UsbDiagnosticActivity extends Activity {
         guideSummary=text("",13,MUTED);raw=text("Aucune réponse reçue.",12,MUTED);
         logInfo=text("Un journal privé est conservé à chaque essai.",12,MUTED);
         measurementGrid=new LinearLayout(this);measurementGrid.setOrientation(LinearLayout.VERTICAL);
+        mixtureStrip=new MixtureStrip(this);mixtureStrip.setOnClickListener(v->showMixtureHelp());
+        LinearLayout.LayoutParams mixtureLayout=new LinearLayout.LayoutParams(-1,dp(48));mixtureLayout.setMargins(0,dp(5),dp(5),0);
         valuePage.addView(measurementGrid,new LinearLayout.LayoutParams(-1,0,1));
+        valuePage.addView(mixtureStrip,mixtureLayout); // tout en bas, sous les valeurs en direct
+        dashboardColumn=new LinearLayout(this);dashboardColumn.setOrientation(LinearLayout.VERTICAL);dashboardColumn.setPadding(dp(4),dp(10),dp(4),dp(6));
+        dashboardLights=new DashboardLights(this);dashboardLights.setListener(this::showLightHelp);
+        dashboardColumn.addView(dashboardLights,new LinearLayout.LayoutParams(-1,dp(52)));
+        checklistView=new StartupChecklistView(this,startupChecklist);checklistView.setOnClickListener(v->showStartupChecklist());
+        LinearLayout.LayoutParams checklistLayout=new LinearLayout.LayoutParams(-1,0,1);checklistLayout.topMargin=dp(6);
+        dashboardColumn.addView(checklistView,checklistLayout);
+        LinearLayout fuelBox=new LinearLayout(this);fuelBox.setOrientation(LinearLayout.VERTICAL);fuelBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        fuelBox.setClickable(true);fuelBox.setOnClickListener(v->showFuelEconomy());fuelBox.setContentDescription("Consommation : toucher pour régler");
+        fuelBig=text("— L/100",22,WHITE);fuelBig.setGravity(Gravity.CENTER);fuelBig.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        fuelSmall=text("Consommation",11,MUTED);fuelSmall.setGravity(Gravity.CENTER);fuelSmall.setMaxLines(2);
+        fuelBox.addView(fuelBig,new LinearLayout.LayoutParams(-1,-2));fuelBox.addView(fuelSmall,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout.LayoutParams fuelLayout=new LinearLayout.LayoutParams(-1,-2);fuelLayout.topMargin=dp(4);
+        dashboardColumn.addView(fuelBox,fuelLayout);
+        restoreFuelEconomy();
         for(String[] signal:allDisplaySignals()){
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(12),dp(8),dp(8),dp(6));
             card.setBackground(background(PANEL));card.setOnClickListener(v->showValueGuide(signal));valueCards.put(signal[0],card);
@@ -431,7 +471,7 @@ public final class UsbDiagnosticActivity extends Activity {
     }
     private void clearScanReadings(){
         faultReports.clear();persistFaultReports();faultResultsRequested=false;faultResultsReady=false;
-        identifiedProfiles.clear();otherIdentities.clear();otherValues.clear();otherFaults.clear();otherTimes.clear();otherWallTimes.clear();readIssues.clear();otherOperations.clear();genericIdentities.clear();confirmedMp72.clear();genericMeasurements.clear();values.clear();ages.clear();climateMeasurements.clear();climateAges.clear();received=0;motorSampleWallTime=0;
+        identifiedProfiles.clear();otherIdentities.clear();otherValues.clear();otherFaults.clear();otherTimes.clear();otherWallTimes.clear();readIssues.clear();otherOperations.clear();genericIdentities.clear();confirmedMp72.clear();genericMeasurements.clear();otherMotorEcu=false;startupChecklist.reset();values.clear();ages.clear();climateMeasurements.clear();climateAges.clear();received=0;motorSampleWallTime=0;
         measurementRevision++;climateSampleWallTime=0;formattedValues.clear();java.util.Arrays.fill(rawGroups,null);raw.setText("Aucune réponse reçue dans ce scan.");globalResults=null;globalSummary.setText("Recherche des calculateurs · "+vehiclePlan.label);
         faultText="Aucun défaut moteur lu dans ce scan.";faultStamp.setText("Aucune lecture dans ce scan");renderMotorFaults();
     }
@@ -1497,7 +1537,9 @@ public final class UsbDiagnosticActivity extends Activity {
         running = true; stopRequested = false; operationPending=false; recognizedReference=null;recognizedOtherReference=null;activeModule=pendingModule;activeProfile=pendingProfile;
         diagnosticCarId=selectedCarId;diagnosticVin=vehicleVin;
         operationUi.scan(activeModule);
-        if(activeModule.equals("motor"))motorSessionStart=SystemClock.elapsedRealtime();
+        if(activeModule.equals("motor")){motorSessionStart=SystemClock.elapsedRealtime();startupChecklist.reset();otherMotorEcu=false;fuelEconomy.beginTrip();if(checklistView!=null)checklistView.invalidate();}
+        EngineFrameDecoder.Engine readEngine=EngineFrameDecoder.engine(EngineFrameDecoder.profileNumber(activeProfile));
+        if(readEngine!=null){useFuelEngine(readEngine);fuelEconomy.beginTrip();}
         if(activeModule.equals("climate"))climateSessionStart=SystemClock.elapsedRealtime();
         controls();
         setStatus("Ouverture du Lexia · derniers relevés conservés",AMBER); renderValues();
@@ -1543,7 +1585,7 @@ public final class UsbDiagnosticActivity extends Activity {
                 ui(()->{rememberEcu(module,profile,raw);if(!raw.equals(genericIdentities.get(module))){confirmedMp72.remove(module);genericMeasurements.remove(module);}genericIdentities.put(module,raw);otherIdentities.put(module,"Profil de communication : "+vehiclePlans.title(profile)+" · variante à confirmer\nIdentification brute : "+raw);markReading(module+":id");readIssues.remove(module);updateOtherReading();});
             }
             public void ready(){ui(()->{controls();updateOtherReading();});}
-            public void measurements(int id,Map<String,Double> sample){if(id==13){FuelRecording recording=liveRecording;if(recording!=null&&Mp72Decoder.confirmedIdentity(sessionIdentity[0],confirmedMp72.get(module))){recording.identified(sessionIdentity[0]);recording.sample(id,sample,SystemClock.elapsedRealtime(),System.currentTimeMillis());}Map<String,Double> copy=new LinkedHashMap<>(sample);String identity=sessionIdentity[0];ui(()->{if(identity!=null&&identity.equals(confirmedMp72.get(module))){Map<String,Double> stored=genericMeasurements.get(module);if(stored==null){stored=new LinkedHashMap<>();genericMeasurements.put(module,stored);}stored.putAll(copy);}});}}
+            public void measurements(int id,Map<String,Double> sample){if(EngineFrameDecoder.supports(id)){Map<String,Double> fuel=new LinkedHashMap<>(sample);long at=SystemClock.elapsedRealtime();ui(()->genericFuelSample(id,fuel,at));return;}if(id==13){FuelRecording recording=liveRecording;if(recording!=null&&Mp72Decoder.confirmedIdentity(sessionIdentity[0],confirmedMp72.get(module))){recording.identified(sessionIdentity[0]);recording.sample(id,sample,SystemClock.elapsedRealtime(),System.currentTimeMillis());}Map<String,Double> copy=new LinkedHashMap<>(sample);String identity=sessionIdentity[0];ui(()->{if(identity!=null&&identity.equals(confirmedMp72.get(module))){Map<String,Double> stored=genericMeasurements.get(module);if(stored==null){stored=new LinkedHashMap<>();genericMeasurements.put(module,stored);}stored.putAll(copy);}});}}
             public void values(String value){ui(()->{
                 StringBuilder rendered=new StringBuilder();Map<String,Double> numbers=genericMeasurements.get(module);
                 if(profile.equals("read:13:10")&&numbers!=null&&genericIdentities.get(module).equals(confirmedMp72.get(module))){
@@ -1646,7 +1688,7 @@ public final class UsbDiagnosticActivity extends Activity {
         }
     }
     private void runSession(UsbDevice device,boolean outsideBeforeMotor) {
-        String outcome="Lecture arrêtée · session fermée";
+        String outcome="Lecture arrêtée · session fermée";boolean otherEcu=false;
         try {
             try (SessionJournal log=openJournal("usb")) {
                 log(log,"start","device",device.getDeviceName(),"api",Build.VERSION.SDK_INT,"app",BuildInfo.VERSION);
@@ -1671,7 +1713,10 @@ public final class UsbDiagnosticActivity extends Activity {
                         }); }
                         @Override public void identified(String reference) {
                             FuelRecording recording=liveRecording;if(recording!=null)recording.identified(reference);
-                            ui(() -> { rememberEcu("motor","motor",reference);recognizedReference=reference;readIssues.remove("motor"); controls(); });
+                            ui(() -> { rememberEcu("motor","motor",reference);recognizedReference=reference;readIssues.remove("motor");
+                                // Contrôle au démarrage : seulement avec la table de défauts du MP7.0 du V6 ES9J4.
+                                if(FunctionCatalog.MP70_REFERENCE.equals(reference)&&!startupChecklist.started()){startupChecklist.begin();if(checklistView!=null)checklistView.invalidate();}
+                                controls(); });
                         }
                         @Override public void values(int group,String hex,Map<String,Double> decoded) {
                             long now=SystemClock.elapsedRealtime(),wall=System.currentTimeMillis();
@@ -1683,6 +1728,7 @@ public final class UsbDiagnosticActivity extends Activity {
                                 if(decoded!=null) for(Map.Entry<String,Double> entry:decoded.entrySet()) if(!entry.getKey().equals("group")) {
                                     values.put(entry.getKey(),entry.getValue()); ages.put(entry.getKey(),now);
                                 }
+                                useFuelEngine(null);fuelEconomy.sample(decoded,now);
                                 StringBuilder lines=new StringBuilder();
                                 for(int g=0;g<4;g++) lines.append("G").append(g).append(g==1||g==3?" · brut : ":" : ").append(rawGroups[g]==null?"en attente":rawGroups[g]).append('\n');
                                 raw.setText(lines.toString());
@@ -1693,13 +1739,15 @@ public final class UsbDiagnosticActivity extends Activity {
                         }
                         @Override public void faults(List<String> codes) {
                             String clock=new SimpleDateFormat("HH:mm:ss",Locale.FRANCE).format(new Date());
-                            ui(() -> { faultText=EcuFaults.motor(recognizedReference,codes);rememberFaultReport("motor","motor",faultText);if(operationUi.open&&operationUi.module.equals("motor")&&!operationUi.faultsHidden("motor"))operationFaultResult=faultText; if(!operationUi.faultsHidden("motor"))faultStamp.setText("Dernière lecture réelle : "+clock);renderMotorFaults(); });
+                            ui(() -> { startupChecklist.faults(recognizedReference,codes,SystemClock.elapsedRealtime());if(checklistView!=null)checklistView.invalidate();
+                                faultText=EcuFaults.motor(recognizedReference,codes);rememberFaultReport("motor","motor",faultText);if(operationUi.open&&operationUi.module.equals("motor")&&!operationUi.faultsHidden("motor"))operationFaultResult=faultText; if(!operationUi.faultsHidden("motor"))faultStamp.setText("Dernière lecture réelle : "+clock);renderMotorFaults(); });
                         }
                         @Override public void operation(String kind,String message) {
                             try { log(log,"operation","kind",kind,"message",message); }
                             catch(IOException e) { throw new java.io.UncheckedIOException(e); }
                             ui(() -> {
                                 faultAction.setText(message);
+                                if(kind.equals("faults_unavailable")){startupChecklist.unavailable(SystemClock.elapsedRealtime());if(checklistView!=null)checklistView.invalidate();}
                                 operationEvent("motor",kind,message,null);
                                 if(kind.equals("faults_read")||kind.equals("faults_unavailable")){faultResultsReady=true;inlineFinish("motor",message);}
                                 if(kind.equals("clear_send"))faultReportIssue("motor","Effacement en cours · dernier relevé conservé");
@@ -1730,11 +1778,14 @@ public final class UsbDiagnosticActivity extends Activity {
                 } catch(Exception e) { log(log,"error","message",e.toString()); throw e; }
                 finally { log(log,"end","message","handle closed"); }
             }
-        } catch(Exception e) { outcome=readInterruption(e); }
+        } catch(Exception e) { outcome=readInterruption(e); otherEcu=otherMotorReference(e); }
         finally {
             session=null; running=false;outsidePolling=false;
-            String finalOutcome=outcome;
+            String finalOutcome=outcome;final boolean differentEcu=otherEcu;
             ui(() -> {
+                if(differentEcu)otherMotorEcu=true;
+                // Session fermée avant la lecture des défauts : pas de conclusion, et plus de points animés.
+                if(startupChecklist.started()&&!startupChecklist.resolved())startupChecklist.unavailable(SystemClock.elapsedRealtime());
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 operationPending=false;
                 inlineFinish("motor",finalOutcome);
@@ -1835,7 +1886,7 @@ public final class UsbDiagnosticActivity extends Activity {
     private void showMeasurements(){
         if(measurementGrid==null)return;
         for(View card:valueCards.values())if(card.getParent() instanceof ViewGroup)((ViewGroup)card.getParent()).removeView(card);
-        for(View dial:new View[]{rpmDial,speedDial})if(dial.getParent() instanceof ViewGroup)((ViewGroup)dial.getParent()).removeView(dial);
+        for(View dial:new View[]{rpmDial,speedDial,dashboardColumn})if(dial!=null&&dial.getParent() instanceof ViewGroup)((ViewGroup)dial.getParent()).removeView(dial);
         measurementGrid.removeAllViews();chronoLapButton=null;boolean climate=selectedModule.equals("climate");
         boolean compact=needleMode&&!climate;
         for(View card:valueCards.values())card.setPadding(dp(12),dp(compact?6:8),dp(8),dp(compact?4:6));
@@ -1845,9 +1896,14 @@ public final class UsbDiagnosticActivity extends Activity {
         }
         String[] keys=climate?new String[]{"outside_c","evaporator_c","climate_coolant_c","sunlight_raw","climate_speed_kmh","climate_battery_v"}:MeasurementPages.keys();
         if(!climate&&needleMode){
-            LinearLayout dials=new LinearLayout(this);measurementGrid.addView(dials,new LinearLayout.LayoutParams(-1,0,1));
+            // Un seul bloc continu : compteur de régime, zone des témoins et du contrôle, compteur de vitesse.
+            LinearLayout dials=new LinearLayout(this);dials.setBackground(background(PANEL));
+            LinearLayout.LayoutParams dialsLayout=new LinearLayout.LayoutParams(-1,0,1);dialsLayout.setMargins(0,dp(5),dp(5),0);
+            measurementGrid.addView(dials,dialsLayout);
             for(View dial:new View[]{rpmDial,speedDial}){
-                LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);cell.setMargins(0,dp(5),dp(5),0);
+                dial.setBackground(null);
+                if(dial==speedDial)dials.addView(dashboardColumn,new LinearLayout.LayoutParams(dp(236),-1));
+                LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);
                 FrameLayout frame=new FrameLayout(this);dials.addView(frame,cell);frame.addView(dial,new FrameLayout.LayoutParams(-1,-1));
                 if(dial==rpmDial){
                     LinearLayout chronoControls=new LinearLayout(this);chronoControls.setGravity(Gravity.CENTER_VERTICAL);
@@ -1855,7 +1911,7 @@ public final class UsbDiagnosticActivity extends Activity {
                     chronometer.setOnClickListener(v->showChronoMenu());chronoControls.addView(chronometer,new LinearLayout.LayoutParams(dp(46),dp(46)));
                     chronoLapButton=button("Chrono",v->{if(chrono.mode()==DriveChrono.Mode.LAP&&chrono.state()==DriveChrono.State.RUNNING)finishChronoLap();else showChronoMenu();});chronoLapButton.setTextSize(12);
                     chronoControls.addView(chronoLapButton,new LinearLayout.LayoutParams(dp(110),dp(46)));
-                    FrameLayout.LayoutParams controls=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT);frame.addView(chronoControls,controls);
+                    FrameLayout.LayoutParams controls=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);controls.leftMargin=dp(10);controls.topMargin=dp(6);frame.addView(chronoControls,controls);
                     chronoLapButton.setVisibility(chrono.state()==DriveChrono.State.RUNNING||chrono.state()==DriveChrono.State.WAITING?View.VISIBLE:View.GONE);
                 }
             }
@@ -2389,7 +2445,285 @@ public final class UsbDiagnosticActivity extends Activity {
         }
         if(motorPage&&selectedTab==0)renderOutsideValue();
         if(selectedModule.equals("climate")&&selectedTab==0)renderClimateValues(now);
+        renderColdEngineAndMixture(motorLive,motorPage,now);
         if(now-lastControls>=250){lastControls=now;controls();}
+    }
+    private boolean freshMotorValue(String key,long now){Long measured=ages.get(key);return measured!=null&&measured>=motorSessionStart&&measured<=now&&now-measured<3000;}
+    /** Flocon moteur froid, alerte au centre, « Température OK » et bandeau Mélange. Lecture seule. */
+    private void renderColdEngineAndMixture(boolean motorLive,boolean motorPage,long now){
+        if(coldOverlay==null||mixtureStrip==null||coldSnowflake==null)return;
+        Long oxygenStamp=ages.get("oxygen_mv");Double oxygen=values.get("oxygen_mv");
+        if(oxygenStamp!=null&&oxygen!=null&&oxygenStamp>=motorSessionStart)mixture.add(oxygenStamp,oxygen);
+        Double coolant=values.get("coolant_r_c"),rpm=values.get("rpm"),throttle=values.get("throttle_deg");
+        boolean mixtureVisible=motorPage&&selectedTab==0;
+        if(mixtureVisible!=(mixtureStrip.getVisibility()==View.VISIBLE))mixtureStrip.setVisibility(mixtureVisible?View.VISIBLE:View.GONE);
+        MixtureEstimate.Kind kind=mixture.evaluate(now,coolant,rpm,throttle,motorLive&&freshMotorValue("oxygen_mv",now));
+        if(mixtureVisible)mixtureStrip.show(kind,mixture.position());
+        ColdEngineAdvice.State state=coldAdvice.update(coolant,rpm,throttle,motorLive&&freshMotorValue("coolant_r_c",now),now);
+        boolean cold=state==ColdEngineAdvice.State.COLD||state==ColdEngineAdvice.State.WARNING;
+        // Avec les compteurs, le flocon est un témoin entre eux ; sans compteurs, il reste dans la barre du haut.
+        boolean topFlake=cold&&!needleMode;
+        if(topFlake!=(coldSnowflake.getVisibility()==View.VISIBLE))coldSnowflake.setVisibility(topFlake?View.VISIBLE:View.GONE);
+        if(dashboardLights!=null){
+            dashboardLights.set(DashboardLights.LINK,motorLive);
+            dashboardLights.set(DashboardLights.COLD,cold);
+            dashboardLights.set(DashboardLights.ENGINE,startupChecklist.engineLight());
+            dashboardLights.set(DashboardLights.BATTERY,startupChecklist.batteryLight());
+        }
+        String scope=outsideV6Scope();
+        if(checklistView!=null)checklistView.setOutOfScope(scope);
+        startupChecklist.values(values,ages,motorSessionStart,now);
+        renderFuelEconomy(motorLive,now,fuelScope());
+        if(checklistView!=null&&checklistView.getParent()!=null)checklistView.invalidate();
+        coldOverlay.show(coldAdvice);
+        if(coldAdvice.speakWarning())speak("Moteur froid. N’accélère pas trop fort, c’est pour sa santé.");
+        if(coldAdvice.speakOk())speak("Température OK.");
+    }
+    private void initVoice(){
+        if(voice!=null)return;
+        try{
+            voice=new android.speech.tts.TextToSpeech(this,status->{
+                android.speech.tts.TextToSpeech engine=voice;
+                if(status!=android.speech.tts.TextToSpeech.SUCCESS||engine==null)return;
+                int result=engine.setLanguage(Locale.FRANCE);
+                voiceReady=result!=android.speech.tts.TextToSpeech.LANG_MISSING_DATA&&result!=android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED;
+            });
+        }catch(RuntimeException e){voice=null;voiceReady=false;}
+    }
+    private void speak(String sentence){
+        if(!voiceReady||voice==null||!getSharedPreferences("display_alerts",MODE_PRIVATE).getBoolean("cold_engine_voice",true))return;
+        voice.speak(sentence,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"pp406-moteur-froid");
+    }
+    private void showColdEngineHelp(){
+        android.content.SharedPreferences prefs=getSharedPreferences("display_alerts",MODE_PRIVATE);
+        boolean spoken=prefs.getBoolean("cold_engine_voice",true);
+        Double coolant=values.get("coolant_r_c");
+        String current=coolant==null?"":coolant>=ColdEngineAdvice.WARM_C?String.format(Locale.FRANCE,"Eau maintenant : %.0f °C · moteur chaud.\n\n",coolant)
+            :String.format(Locale.FRANCE,"Eau maintenant : %.0f °C · reste sous %,d tr/min.\n\n",coolant,ColdEngineAdvice.rpmLimit(coolant));
+        new AlertDialog.Builder(this).setTitle("Moteur froid")
+            .setMessage(current+"Le témoin flocon, entre les compteurs, reste allumé en bleu tant que l’eau n’a pas atteint 80 °C.\n\n"
+                +"Régime conseillé : moins de 2 000 tr/min sous 30 °C, puis jusqu’à 2 800 tr/min de 40 à 80 °C. Entre 30 et 40 °C, la limite monte petit à petit.\n"
+                +"Appui fort : papillon ouvert à 35° ou plus.\n\n"
+                +"Si une limite est dépassée, le flocon grossit au centre de l’écran avec un message"+(spoken?", dit aussi à voix haute":"")+". "
+                +"À 80 °C, le témoin s’éteint et « Température OK » s’affiche.\n\n"
+                +"L’huile chauffe moins vite que l’eau : évite les fortes charges juste après.")
+            .setPositiveButton("Fermer",null)
+            .setNeutralButton(spoken?"Couper la voix":"Activer la voix",(d,w)->prefs.edit().putBoolean("cold_engine_voice",!spoken).apply())
+            .show();
+    }
+    private void restoreFuelEconomy(){
+        fuelEngine=EngineFrameDecoder.engine(getSharedPreferences("fuel_economy",MODE_PRIVATE).getString("engine",""));
+        loadFuelEconomy();
+    }
+    /** Réglage et plein de chaque moteur gardés à part : le V6 garde ses préférences d'origine. */
+    private String fuelPrefs(){return fuelEngine==null?"fuel_economy":"fuel_economy_"+fuelEngine.key;}
+    private void loadFuelEconomy(){
+        if(fuelEngine==null)fuelEconomy.configure(FuelEconomy.ESTIMATED_FACTOR,FuelEconomy.ESTIMATE_SOURCE,FuelEconomy.MAX_GAP_MS);
+        else fuelEconomy.configure(fuelEngine.estimatedFactor,fuelEngine.source,fuelEngine.maxGapMs);
+        android.content.SharedPreferences prefs=getSharedPreferences(fuelPrefs(),MODE_PRIVATE);
+        fuelEconomy.restore(number(prefs.getString("factor","")),prefs.getString("source",""),number(prefs.getString("fill_pulse","0")),number(prefs.getString("fill_km","0")),prefs.getLong("fill_started",-1));
+    }
+    /** Change le moteur suivi (autre voiture) : le réglage de l'ancien est gardé, le trajet repart de zéro. */
+    private void useFuelEngine(EngineFrameDecoder.Engine engine){
+        if(engine==fuelEngine)return;
+        saveFuelEconomy();fuelEngine=engine;loadFuelEconomy();fuelEconomy.beginTrip();saveFuelEconomy();
+    }
+    /** Mesures d'un autre calculateur moteur (HDi EDC15C2, 2.0 EW10J4 Magneti Marelli 4.8P). */
+    private void genericFuelSample(int profileId,Map<String,Double> sample,long now){
+        EngineFrameDecoder.Engine engine=EngineFrameDecoder.engine(profileId);if(engine==null||!running)return;
+        useFuelEngine(engine);fuelEconomy.sample(sample,now);
+        if(fuelBig!=null)renderFuelEconomy(motorLive(),now,fuelScope());
+    }
+    private static double number(String text){try{return Double.parseDouble(text);}catch(RuntimeException e){return Double.NaN;}}
+    private void saveFuelEconomy(){
+        getSharedPreferences(fuelPrefs(),MODE_PRIVATE).edit()
+            .putString("factor",fuelEconomy.calibrated()?Double.toString(fuelEconomy.factor()):"")
+            .putString("source",fuelEconomy.calibrated()?fuelEconomy.source():"")
+            .putString("fill_pulse",Double.toString(fuelEconomy.fillPulse())).putString("fill_km",Double.toString(fuelEconomy.fillKm()))
+            .putLong("fill_started",fuelEconomy.fillStartedWall()).apply();
+        getSharedPreferences("fuel_economy",MODE_PRIVATE).edit().putString("engine",fuelEngine==null?"":fuelEngine.key).apply();
+    }
+    /** Le calculateur moteur a refusé la session MP7.0 : autre référence que celle du V6 ES9J4. */
+    private static boolean otherMotorReference(Throwable e){
+        for(Throwable t=e;t!=null;t=t.getCause())if(String.valueOf(t.getMessage()).contains("Référence moteur différente"))return true;
+        return false;
+    }
+    /**
+     * Contrôle au démarrage et consommation : établis pour le V6 3.0 ES9J4 à calculateur Bosch MP7.0 0261204407 seulement
+     * (table de défauts de ce calculateur, temps d'injection lu par PP406 sur lui seul, injecteurs Bosch 0 280 155 613).
+     * Renvoie la raison quand la voiture n'est pas concernée ; null quand c'est le V6 ou qu'on ne le sait pas encore.
+     */
+    private String outsideV6Scope(){
+        if(FunctionCatalog.MP70_REFERENCE.equals(recognizedReference))return null;
+        if(otherMotorEcu)return "Le calculateur moteur de cette voiture n’est pas le Bosch MP7.0 du V6 3.0 ES9J4.";
+        if(running&&"motor".equals(activeModule)&&vehiclePlans.generic(activeProfile))return "Calculateur moteur lu : "+vehiclePlans.title(activeProfile)+". Ce n’est pas le Bosch MP7.0 du V6 3.0 ES9J4.";
+        String vin=vehicleVin==null?"":vehicleVin;
+        if(vin.length()==17&&!vin.startsWith("XFZ",5))return "D’après son VIN, cette voiture n’a pas le V6 3.0 ES9J4 (code moteur XFZ).";
+        return null;
+    }
+    /**
+     * Raison de ne pas afficher de consommation, ou null : V6 MP7.0, calculateur moteur dont la dose est décodée
+     * (EngineFrameDecoder), ou dernier moteur suivi quand aucun calculateur moteur n'est lu.
+     */
+    private String fuelScope(){
+        if(running&&vehiclePlans.generic(activeProfile)&&EngineFrameDecoder.supports(EngineFrameDecoder.profileNumber(activeProfile)))return null;
+        String scope=outsideV6Scope();
+        if(scope==null)return null;
+        if(fuelEngine!=null&&!(running&&"motor".equals(activeModule)))return null;
+        return scope;
+    }
+    private void renderFuelEconomy(boolean motorLive,long now,String scope){
+        if(fuelBig==null)return;
+        if(scope!=null){
+            if(!"—".contentEquals(fuelBig.getText()))fuelBig.setText("—");
+            String small="Conso : temps d’injection non lu";
+            if(!small.contentEquals(fuelSmall.getText()))fuelSmall.setText(small);
+            fuelBig.setTextColor(MUTED);return;
+        }
+        String mark=fuelEconomy.calibrated()?"":"≈ ";
+        String big,small;
+        double per100=fuelEconomy.litresPer100(now),perHour=fuelEconomy.litresPerHour(now),average=fuelEconomy.tripAverage();
+        // Autres calculateurs : en direct tant qu'une dose arrive (les groupes sont lus l'un après l'autre).
+        boolean live=fuelEngine==null?motorLive:running&&fuelEconomy.live(now);
+        if(!live){big="— L/100";small=fuelEconomy.calibrated()?"Consommation réglée":"Consommation estimée · toucher pour régler";}
+        else{
+            if(!Double.isNaN(per100))big=String.format(Locale.FRANCE,"%s%.1f L/100",mark,per100);
+            else if(!Double.isNaN(perHour))big=String.format(Locale.FRANCE,"%s%.1f L/h",mark,perHour);
+            else big="— L/100";
+            small=Double.isNaN(average)?"Moyenne du trajet en attente"
+                :String.format(Locale.FRANCE,"Moyenne %s%.1f L/100 · %.0f km",mark,average,fuelEconomy.tripKm());
+        }
+        if(!big.contentEquals(fuelBig.getText()))fuelBig.setText(big);
+        if(!small.contentEquals(fuelSmall.getText()))fuelSmall.setText(small);
+        fuelBig.setTextColor(live?WHITE:MUTED);
+    }
+    private EditText decimalField(String hint){
+        // Le pavé chiffres de la tablette ASUS n'a pas de virgule : clavier normal, seuls chiffres, virgule et point acceptés.
+        EditText field=new EditText(this);field.setSingleLine(true);field.setHint(hint);
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setFilters(new android.text.InputFilter[]{(source,start,end,dest,dstart,dend)->{
+            StringBuilder kept=new StringBuilder();
+            for(int i=start;i<end;i++){char c=source.charAt(i);if((c>='0'&&c<='9')||c==','||c=='.')kept.append(c);}
+            return kept.length()==end-start?null:kept;
+        }});
+        return field;
+    }
+    private static Double decimal(EditText field){
+        String text=field.getText().toString().trim().replace(',','.');
+        if(text.isEmpty())return null;
+        try{double v=Double.parseDouble(text);return Double.isNaN(v)||Double.isInfinite(v)?null:v;}catch(NumberFormatException e){return null;}
+    }
+    private String today(){return new SimpleDateFormat("dd/MM/yyyy",Locale.FRANCE).format(new Date());}
+    private void showFuelEconomy(){
+        String scope=fuelScope();
+        if(scope!=null){
+            new AlertDialog.Builder(this).setTitle("Consommation")
+                .setMessage(scope+"\n\nLa consommation se calcule avec deux choses : le débit des injecteurs, connu pour tous les moteurs du 406 Coupé, "
+                    +"et le temps d’ouverture des injecteurs, lu en direct au calculateur moteur. "
+                    +"PP406 lit cette dose sur le Bosch MP7.0 du V6 3.0 ES9J4, sur le Magneti Marelli 4.8P du 2.0 EW10J4 et sur le Bosch EDC15C2 des HDi (quantité de gazole injectée). "
+                    +"Sur le calculateur de cette voiture, PP406 ne sait pas la lire : pas de consommation affichée plutôt qu’un chiffre faux.")
+                .setPositiveButton("Fermer",null).show();
+            return;
+        }
+        String engine="Moteur : "+(fuelEngine==null?"V6 3.0 ES9J4 · Bosch MP7.0":fuelEngine.label)+".\n\n";
+        String state=fuelEconomy.calibrated()?"Réglée : "+fuelEconomy.source()+"."
+            :"Pas encore réglée : "+fuelEconomy.source()+(fuelEngine==null?", une injection par cycle":", positions et échelles relevées dans PP2000, pas encore vérifiées sur une voiture")+". Valeurs affichées avec « ≈ ».";
+        String dose=fuelEngine==EngineFrameDecoder.EDC15C2?"quantité injectée":"temps d’injection";
+        String trip=Double.isNaN(fuelEconomy.tripAverage())?"":String.format(Locale.FRANCE,"\n\nTrajet en cours : %.1f km lus · %.2f L · moyenne %.1f L/100.",fuelEconomy.tripKm(),fuelEconomy.tripLitres(),fuelEconomy.tripAverage());
+        String fill=fuelEconomy.fillStartedWall()<0?"\n\nAucun plein noté.":String.format(Locale.FRANCE,"\n\nDepuis le dernier plein noté : %.0f km lus par PP406.",fuelEconomy.fillKm());
+        new AlertDialog.Builder(this).setTitle("Consommation")
+            .setMessage(engine+state+trip+fill+"\n\nCalcul : "+dose+" × régime, lus au calculateur moteur. "
+                +"Pour afficher la même valeur que l’ordinateur de bord, règle-la sur sa moyenne, ou sur un plein à ras.")
+            .setPositiveButton("Plein fait",(d,w)->askFill())
+            .setNeutralButton("Ordinateur de bord",(d,w)->askComputerAverage())
+            .setNegativeButton("Fermer",null).show();
+    }
+    private void askComputerAverage(){
+        EditText field=decimalField("Moyenne affichée, ex. 9,4");
+        LinearLayout box=new LinearLayout(this);box.setPadding(dp(24),dp(8),dp(24),0);box.addView(field,new LinearLayout.LayoutParams(-1,-2));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Régler avec l’ordinateur de bord")
+            .setMessage(String.format(Locale.FRANCE,"1. Au départ, branche PP406 puis remets à zéro la moyenne de l’ordinateur de bord.\n2. Roule au moins 5 km.\n3. Tape ici la moyenne affichée (L/100).\n\nTrajet lu par PP406 : %.1f km.",fuelEconomy.tripKm()))
+            .setView(box).setNegativeButton("Annuler",null).setPositiveButton("Valider",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            Double value=decimal(field);
+            if(value==null){field.setError("Tape la moyenne affichée");return;}
+            FuelEconomy.Result result=fuelEconomy.calibrateWithComputer(value,today());
+            if(!result.ok){field.setError(result.message);return;}
+            dialog.dismiss();saveFuelEconomy();renderValues();
+            new AlertDialog.Builder(this).setTitle("Consommation réglée").setMessage(result.message).setPositiveButton("OK",null).show();
+        }));
+        dialog.show();
+    }
+    private void askFill(){
+        if(fuelEconomy.fillStartedWall()<0){
+            new AlertDialog.Builder(this).setTitle("Premier plein")
+                .setMessage("Fais le plein à ras, jusqu’au premier déclic, puis valide. PP406 compte jusqu’au prochain plein à ras : là, tu taperas les litres de la pompe.")
+                .setNegativeButton("Annuler",null)
+                .setPositiveButton("Plein fait",(d,w)->{FuelEconomy.Result r=fuelEconomy.fill(0,null,System.currentTimeMillis(),today());saveFuelEconomy();
+                    new AlertDialog.Builder(this).setTitle("Plein noté").setMessage(r.message).setPositiveButton("OK",null).show();}).show();
+            return;
+        }
+        EditText litres=decimalField("Litres à la pompe, ex. 52,3");
+        EditText km=decimalField("Km au compteur journalier (facultatif)");
+        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(24),dp(8),dp(24),0);
+        box.addView(litres,new LinearLayout.LayoutParams(-1,-2));box.addView(km,new LinearLayout.LayoutParams(-1,-2));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Plein fait")
+            .setMessage(String.format(Locale.FRANCE,"Plein à ras, jusqu’au premier déclic.\nPP406 a lu %.0f km depuis le plein précédent. Si tu as roulé sans PP406, tape aussi les km du compteur journalier remis à zéro au plein précédent.",fuelEconomy.fillKm()))
+            .setView(box).setNegativeButton("Annuler",null).setPositiveButton("Valider",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            Double l=decimal(litres);
+            if(l==null){litres.setError("Tape les litres de la pompe");return;}
+            FuelEconomy.Result result=fuelEconomy.fill(l,decimal(km),System.currentTimeMillis(),today());
+            dialog.dismiss();saveFuelEconomy();renderValues();
+            new AlertDialog.Builder(this).setTitle(result.ok?"Consommation réglée":"Plein noté").setMessage(result.message).setPositiveButton("OK",null).show();
+        }));
+        dialog.show();
+    }
+    private void showStartupChecklist(){
+        String scope=outsideV6Scope();
+        if(scope!=null){
+            new AlertDialog.Builder(this).setTitle("Contrôle au démarrage")
+                .setMessage(scope+"\n\nLe contrôle range les défauts d’après la table du calculateur Bosch MP7.0 du V6 3.0 ES9J4. "
+                    +"Pour cette voiture, les défauts restent lisibles dans l’onglet Défauts.")
+                .setPositiveButton("Fermer",null)
+                .setNeutralButton("Voir les défauts",(d,w)->showTab(1))
+                .show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(startupChecklist.title(SystemClock.elapsedRealtime()))
+            .setMessage(startupChecklist.details())
+            .setPositiveButton("Fermer",null)
+            .setNeutralButton("Voir les défauts",(d,w)->showTab(1))
+            .show();
+    }
+    private void showLightHelp(int light){
+        switch(light){
+            case DashboardLights.COLD:showColdEngineHelp();return;
+            case DashboardLights.ENGINE:showStartupChecklist();return;
+            case DashboardLights.LINK:
+                new AlertDialog.Builder(this).setTitle("Témoin liaison")
+                    .setMessage(dashboardLights.isLit(DashboardLights.LINK)?"Allumé : PP406 lit le calculateur moteur en direct par la LEXIA."
+                        :"Éteint : pas de lecture moteur en direct. Branche la LEXIA et mets le contact.")
+                    .setPositiveButton("Fermer",null).show();return;
+            default:
+                new AlertDialog.Builder(this).setTitle("Témoin batterie")
+                    .setMessage((dashboardLights.isLit(DashboardLights.BATTERY)?"Allumé : le calculateur moteur a enregistré un défaut « tension batterie ».\n\n"
+                        :"Éteint : le calculateur moteur ne signale pas de défaut de tension batterie.\n\n")
+                        +"Le seuil est celui programmé par Peugeot dans le calculateur ; PP406 n’en ajoute aucun. "
+                        +"En cas de doute, mesurer la tension aux bornes avec un multimètre, moteur arrêté puis tournant.")
+                    .setPositiveButton("Fermer",null).show();
+        }
+    }
+    private void showMixtureHelp(){
+        new AlertDialog.Builder(this).setTitle("Mélange")
+            .setMessage("D’après la sonde à oxygène, sur les 5 dernières secondes.\n\n"
+                +"Équilibré : la sonde bascule entre pauvre et riche, le calculateur règle le mélange. C’est le fonctionnement normal moteur chaud.\n"
+                +"Pauvre · pied levé : normal quand on lâche l’accélérateur.\n"
+                +"Riche · accélération : normal quand on accélère fort.\n"
+                +"Pauvre ou Riche qui dure sans raison : à surveiller.\n"
+                +"Sonde en chauffe : moteur froid, la sonde n’est pas encore active.\n\n"
+                +"Cette sonde dit seulement de quel côté du mélange idéal on se trouve : elle ne donne pas de chiffre de richesse.")
+            .setPositiveButton("Fermer",null).show();
     }
     private boolean motorLive(){Long speed=ages.get("speed_kmh"),rpm=ages.get("rpm");return running&&!stopRequested&&activeModule.equals("motor")&&session!=null&&session.isReady()&&!operationPending&&!coreOperationBusy()&&speed!=null&&rpm!=null&&speed>=motorSessionStart&&rpm>=motorSessionStart;}
     private Double speedForDisplay(Double raw){
