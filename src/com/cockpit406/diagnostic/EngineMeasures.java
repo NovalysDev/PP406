@@ -144,6 +144,9 @@ public final class EngineMeasures {
             {"TPS", "temps"}, {"ALIM", "alimentation"}, {"TENSION", "tension"}, {"BATTERIE", "batterie"}, {"BATT", "batterie"},
             {"SORTIE", "sortie"}, {"VITESSE", "vitesse"}, {"VEHICULE", "véhicule"}, {"MAX", "max."}, {"ACCELERATEUR", "accélérateur"},
             {"REGIME", "régime"}, {"V", "V"}, {"TP", "temps"},
+            // Abréviations PSA des HDi EDC15C2 16/168/186 (pas d'écran ni de libellé dans la base pour ces types).
+            {"DENSITE", "densité"}, {"BRU", "brute"}, {"COR", "corrigée"}, {"CARB", "carburant"}, {"INJECTE", "injecté"},
+            {"MAXI", "maxi"}, {"TRANSITOIR", "transitoire"}, {"PRESS", "pression"},
         };
         for (String[] p : w) WORDS.put(p[0], p[1]);
     }

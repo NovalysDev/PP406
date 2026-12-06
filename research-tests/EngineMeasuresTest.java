@@ -21,8 +21,24 @@ public final class EngineMeasuresTest {
     }
 
     public static void main(String[] args) {
-        for (int p : new int[]{216, 97, 184, 207, 468}) check(EngineMeasures.supports(p), "pris en charge " + p);
-        for (int p : new int[]{72, 13, 238, 16, 168}) check(!EngineMeasures.supports(p), "non pris en charge " + p);
+        for (int p : new int[]{216, 97, 184, 207, 468, 16, 168, 186}) check(EngineMeasures.supports(p), "pris en charge " + p);
+        for (int p : new int[]{72, 13, 238, 9, 31}) check(!EngineMeasures.supports(p), "non pris en charge " + p);
+
+        // HDi EDC15C2 CAL168 (une fonction par mesure, mesures_fonctions.py) : mêmes positions que la consommation
+        // (C7 octet 2 régime × 32,125, octet 11 vitesse ; C8 octet 5 débit × 0,392) ; eau C3 octet 9 × 0,99608 − 40.
+        List<EngineMeasures.Measure> c7 = EngineMeasures.decode(168, frame(0xc7, 22, 2, 25, 11, 90));
+        check(Math.abs(find(c7, "REGIMEMOTEUR").value - 803.137) < 0.01 && find(c7, "VITESSEVEHICULE").value == 90, "168 C7 : " + find(c7, "REGIMEMOTEUR").value);
+        Map<String, Double> conso168 = EngineFrameDecoder.decode(168, frame(0xc7, 22, 2, 25, 11, 90));
+        check(Math.abs(conso168.get("rpm") - find(c7, "REGIMEMOTEUR").value) < 1e-6, "168 cohérent avec la consommation");
+        EngineMeasures.Measure eau168 = find(EngineMeasures.decode(168, frame(0xc3, 22, 9, 130)), "TEMPERATUREEAU");
+        check(Math.abs(eau168.value - 89.49) < 0.01 && eau168.unit.equals("°C") && !eau168.raw, "168 eau : " + eau168.text);
+        List<EngineMeasures.Measure> c8 = EngineMeasures.decode(168, frame(0xc8, 22, 3, 100, 5, 51, 15, 128));
+        check(Math.abs(find(c8, "PRESSIONCARBURANT").value - 784.314) < 0.01 && Math.abs(find(c8, "DEBITINJECTE").value - 20.0) < 0.01, "168 C8");
+        check(Math.abs(find(c8, "CORRECTIONDEBITINJ2").value - 0.039) < 0.001, "168 : injecteur 2 à l'octet 15 (ordre propre au CAL168)");
+        check(find(c8, "DEBITINJECTE").label.equals("Débit injecté") && find(c8, "PRESSIONCARBURANT").label.equals("Pression carburant"), "168 libellés PSA");
+        check(EngineMeasures.decode(16, frame(0xc8, 22, 21, 10)).stream().noneMatch(m -> m.name.equals("RCOPAPEGR")), "CAL16 sans RCOPAPEGR");
+        check(EngineMeasures.decode(186, frame(0xc8, 22, 21, 10)).stream().anyMatch(m -> m.name.equals("RCOPAPEGR")), "CAL186 avec RCOPAPEGR");
+        check(EngineMeasures.help(168, "TEMPERATUREEAU") == null, "168 : pas d'aide PP2000 empruntée au 207");
 
         // 2.2i 4MP2 (CAL216 _TRAMEMC0, enregistrements 0x9a et 0xa8) : régime = brut × 32, batterie = brut / 10.
         List<EngineMeasures.Measure> a = EngineMeasures.decode(216, frame(0xc0, 24, 2, 100, 3, 140));

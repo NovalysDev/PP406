@@ -3,11 +3,12 @@ package com.cockpit406.diagnostic;
 /** Généré par PP406-CAL/generer_mesures.py depuis les fonctions de trame des CAL PP2000 (lecture statique, aucune
  * exécution) et GPC_PP2000.FDB (décimales). Colonnes : trame (octet 1 de la réponse), octet de réponse, nom PSA,
  * forme (f = brut × facteur + décalage, t = enregistrement F,a,b,c,d,e,g du CAL, r = brut), paramètres, décimales,
- * drapeaux (z = 0 quand le régime de la trame vaut 0). Jamais essayé sur voiture. */
+ * drapeaux (z = 0 quand le régime de la trame vaut 0). HDi EDC15C2 16/168/186 : PP406-CAL/mesures_fonctions.py.
+ * Jamais essayé sur voiture. */
 final class EngineMeasureTables {
     private EngineMeasureTables() {}
 
-    static final int[] PROFILES = {216, 97, 184, 207, 468};
+    static final int[] PROFILES = {216, 97, 184, 207, 468, 16, 168, 186};
 
     static String[][] rows(int profile) {
         switch (profile) {
@@ -16,6 +17,9 @@ final class EngineMeasureTables {
             case 184: return table184();
             case 207: return table207();
             case 468: return table468();
+            case 16: return table16();
+            case 168: return table168();
+            case 186: return table186();
             default: return new String[0][];
         }
     }
@@ -379,4 +383,102 @@ final class EngineMeasureTables {
         {"c8","20","RCOVANNEEGR","f","0.392159998,0","0","z"},
         {"c8","21","RCOPAPEGR","f","0.392159998,0","0","z"},
     }; }
+
+    /** EDC15C2 CAL16 : une fonction par mesure, relevée par PP406-CAL/mesures_fonctions.py (LECTURE_PARAM_n = trame Cn,
+     * octet = position − 5, conversion lue dans la DLL). Pas d'écran dans la base pour ce type : décimales selon le pas. */
+    private static String[][] table16() { return new String[][] {
+        {"c3","9","TEMPERATUREEAU","f","0.99608,-40","",""},
+        {"c3","10","TEMPERATUREEAUBRU","f","0.99608,-40","",""},
+        {"c3","12","TEMPERATUREAIRBRU","f","0.99608,-40","",""},
+        {"c3","13","PRESSIONTURBOCOR","f","23.52941,-2000","",""},
+        {"c3","14","PRESSIONTURBOBRU","f","23.52941,-2000","",""},
+        {"c6","8","TEMPCARBCOR","f","0.99608,-40","",""},
+        {"c7","2","REGIMEMOTEUR","f","32.12549,0","",""},
+        {"c7","3","TENSIONBATTERIE","f","0.10039,0","",""},
+        {"c7","5","TENSIONAPC","f","0.10039,0","",""},
+        {"c7","9","DEBITMAXITRANSITOIR","f","0.39216,0","",""},
+        {"c7","10","DENSITEAIR","f","3.92157,0","",""},
+        {"c7","11","VITESSEVEHICULE","f","1,0","",""},
+        {"c7","13","CONTACTFREIN","f","1,0","",""},
+        {"c8","3","PRESSIONCARBURANT","f","7.84314,0","",""},
+        {"c8","5","DEBITINJECTE","f","0.39216,0","",""},
+        {"c8","7","DEBITAIR","f","5.88235,0","",""},
+        {"c8","8","AVPREINJECTION","f","0.56471,-72","",""},
+        {"c8","10","TENSIONINJECTEUR14","f","0.43137,0","",""},
+        {"c8","11","TENSIONINJECTEUR23","f","0.43137,0","",""},
+        {"c8","12","CORRECTIONDEBITINJ1","f","0.07843,-10","",""},
+        {"c8","13","CORRECTIONDEBITINJ3","f","0.07843,-10","",""},
+        {"c8","14","CORRECTIONDEBITINJ4","f","0.07843,-10","",""},
+        {"c8","15","CORRECTIONDEBITINJ2","f","0.07843,-10","",""},
+        {"c8","17","RCOREGULPRESSCARB","f","0.39216,0","",""},
+        {"c8","19","RCOVANNETURBO","f","0.39216,0","",""},
+        {"c8","20","RCOVANNEEGR","f","0.39216,0","",""},
+    };
+    }
+
+    /** EDC15C2 CAL168 : une fonction par mesure, relevée par PP406-CAL/mesures_fonctions.py (LECTURE_PARAM_n = trame Cn,
+     * octet = position − 5, conversion lue dans la DLL). Pas d'écran dans la base pour ce type : décimales selon le pas. */
+    private static String[][] table168() { return new String[][] {
+        {"c3","9","TEMPERATUREEAU","f","0.99608,-40","",""},
+        {"c3","10","TEMPERATUREEAUBRU","f","0.99608,-40","",""},
+        {"c3","12","TEMPERATUREAIRBRU","f","0.99608,-40","",""},
+        {"c3","13","PRESSIONTURBOCOR","f","23.52941,-2000","",""},
+        {"c3","14","PRESSIONTURBOBRU","f","23.52941,-2000","",""},
+        {"c6","8","TEMPCARBCOR","f","0.99608,-40","",""},
+        {"c7","2","REGIMEMOTEUR","f","32.12549,0","",""},
+        {"c7","3","TENSIONBATTERIE","f","0.10039,0","",""},
+        {"c7","5","TENSIONAPC","f","0.10039,0","",""},
+        {"c7","9","DEBITMAXITRANSITOIR","f","0.39216,0","",""},
+        {"c7","10","DENSITEAIR","f","3.92157,0","",""},
+        {"c7","11","VITESSEVEHICULE","f","1,0","",""},
+        {"c7","13","CONTACTFREIN","f","1,0","",""},
+        {"c8","3","PRESSIONCARBURANT","f","7.84314,0","",""},
+        {"c8","5","DEBITINJECTE","f","0.39216,0","",""},
+        {"c8","7","DEBITAIR","f","5.88235,0","",""},
+        {"c8","8","AVPREINJECTION","f","0.56471,-72","",""},
+        {"c8","10","TENSIONINJECTEUR14","f","0.43137,0","",""},
+        {"c8","11","TENSIONINJECTEUR23","f","0.43137,0","",""},
+        {"c8","12","CORRECTIONDEBITINJ1","f","0.07843,-10","",""},
+        {"c8","13","CORRECTIONDEBITINJ3","f","0.07843,-10","",""},
+        {"c8","14","CORRECTIONDEBITINJ4","f","0.07843,-10","",""},
+        {"c8","15","CORRECTIONDEBITINJ2","f","0.07843,-10","",""},
+        {"c8","17","RCOREGULPRESSCARB","f","0.39216,0","",""},
+        {"c8","19","RCOVANNETURBO","f","0.39216,0","",""},
+        {"c8","20","RCOVANNEEGR","f","0.39216,0","",""},
+        {"c8","21","RCOPAPEGR","f","0.39216,0","",""},
+    };
+    }
+
+    /** EDC15C2 CAL186 : une fonction par mesure, relevée par PP406-CAL/mesures_fonctions.py (LECTURE_PARAM_n = trame Cn,
+     * octet = position − 5, conversion lue dans la DLL). Pas d'écran dans la base pour ce type : décimales selon le pas. */
+    private static String[][] table186() { return new String[][] {
+        {"c3","9","TEMPERATUREEAU","f","0.99608,-40","",""},
+        {"c3","10","TEMPERATUREEAUBRU","f","0.99608,-40","",""},
+        {"c3","12","TEMPERATUREAIRBRU","f","0.99608,-40","",""},
+        {"c3","13","PRESSIONTURBOCOR","f","23.52941,-2000","",""},
+        {"c3","14","PRESSIONTURBOBRU","f","23.52941,-2000","",""},
+        {"c6","8","TEMPCARBCOR","f","0.99608,-40","",""},
+        {"c7","2","REGIMEMOTEUR","f","32.12549,0","",""},
+        {"c7","3","TENSIONBATTERIE","f","0.10039,0","",""},
+        {"c7","5","TENSIONAPC","f","0.10039,0","",""},
+        {"c7","9","DEBITMAXITRANSITOIR","f","0.39216,0","",""},
+        {"c7","10","DENSITEAIR","f","3.92157,0","",""},
+        {"c7","11","VITESSEVEHICULE","f","1,0","",""},
+        {"c7","13","CONTACTFREIN","f","1,0","",""},
+        {"c8","3","PRESSIONCARBURANT","f","7.84314,0","",""},
+        {"c8","5","DEBITINJECTE","f","0.39216,0","",""},
+        {"c8","7","DEBITAIR","f","5.88235,0","",""},
+        {"c8","8","AVPREINJECTION","f","0.56471,-72","",""},
+        {"c8","10","TENSIONINJECTEUR14","f","0.43137,0","",""},
+        {"c8","11","TENSIONINJECTEUR23","f","0.43137,0","",""},
+        {"c8","12","CORRECTIONDEBITINJ1","f","0.07843,-10","",""},
+        {"c8","13","CORRECTIONDEBITINJ3","f","0.07843,-10","",""},
+        {"c8","14","CORRECTIONDEBITINJ4","f","0.07843,-10","",""},
+        {"c8","15","CORRECTIONDEBITINJ2","f","0.07843,-10","",""},
+        {"c8","17","RCOREGULPRESSCARB","f","0.39216,0","",""},
+        {"c8","19","RCOVANNETURBO","f","0.39216,0","",""},
+        {"c8","20","RCOVANNEEGR","f","0.39216,0","",""},
+        {"c8","21","RCOPAPEGR","f","0.39216,0","",""},
+    };
+    }
 }

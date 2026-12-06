@@ -70,6 +70,15 @@ public final class EngineDashboardTest {
         check(Math.abs(EngineDashboard.pedal(h).value - 40.0) < 0.01, "pédale HDi : " + EngineDashboard.pedal(h).value);
         check(EngineDashboard.diesel(207) && EngineDashboard.diesel(468) && !EngineDashboard.diesel(216) && !EngineDashboard.diesel(184), "diesel ou essence");
         check(EngineDashboard.coolant(a) == null || !EngineDashboard.coolant(a).raw, "eau jamais brute");
+
+        // HDi EDC15C2 CAL168 : compteurs, eau pour l'alerte moteur froid, cases débit injecté et pression turbo corrigée.
+        Map<String, EngineMeasures.Measure> h168 = named(168, frame(0xc7, 22, 2, 50, 3, 140, 11, 60),
+            frame(0xc3, 22, 9, 70, 13, 60), frame(0xc8, 22, 3, 40, 5, 30));
+        check(Math.abs(EngineDashboard.rpm(h168).value - 1606.27) < 0.01 && EngineDashboard.speed(h168).value == 60, "compteurs 168");
+        check(Math.abs(EngineDashboard.coolant(h168).value - 29.73) < 0.01 && EngineDashboard.pedal(h168) == null, "eau 168, pas de pédale");
+        boolean debit = false, turbo = false;
+        for (EngineMeasures.Measure m : EngineDashboard.cards(h168.values())) { debit |= m.name.equals("DEBITINJECTE"); turbo |= m.name.equals("PRESSIONTURBOCOR"); }
+        check(debit && turbo && EngineDashboard.rpmInstrument(168) == hdi, "cases et échelle HDi 168");
         System.out.println("EngineDashboardTest OK · HDi 0–6 000 (rouge 5 000), 2.0 et 2.2i 0–7 000 (rouge 6 500), " + cards.size() + " cases sur le 2.2i");
     }
 }
