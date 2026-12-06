@@ -168,6 +168,13 @@ public final class UsbDiagnosticActivity extends Activity {
     /** Moteur dont la consommation est suivie : null = V6 ES9J4 (Bosch MP7.0), sinon un calculateur décrit dans EngineFrameDecoder. */
     private EngineFrameDecoder.Engine fuelEngine;
     private TextView fuelBig,fuelSmall;
+    // Affichage choisi comme sur l'ordinateur de bord : 0 conso instantanée, 1 conso moyenne du trajet, 2 autonomie estimée.
+    private static final String[] FUEL_MODES={"Conso instantanée","Conso moyenne","Autonomie estimée"};
+    private static final long FUEL_ANIMATION_MS=300;
+    private int fuelMode;
+    private android.animation.ValueAnimator fuelAnimation;
+    private double fuelShown=Double.NaN,fuelTarget=Double.NaN;
+    private String fuelUnit="",fuelMark="";
     private MixtureStrip mixtureStrip;
     private android.speech.tts.TextToSpeech voice;
     private boolean voiceReady;
@@ -339,6 +346,7 @@ public final class UsbDiagnosticActivity extends Activity {
         if(gpsSpeed!=null)gpsSpeed.stop();
         if(voice!=null){voice.shutdown();voice=null;voiceReady=false;}
         for(android.animation.ValueAnimator animation:colorAnimations.values())animation.cancel();
+        stopFuelAnimation();
         unregisterReceiver(receiver); super.onDestroy();
     }
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -425,7 +433,9 @@ public final class UsbDiagnosticActivity extends Activity {
         LinearLayout.LayoutParams checklistLayout=new LinearLayout.LayoutParams(-1,0,1);checklistLayout.topMargin=dp(6);
         dashboardColumn.addView(checklistView,checklistLayout);
         LinearLayout fuelBox=new LinearLayout(this);fuelBox.setOrientation(LinearLayout.VERTICAL);fuelBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        fuelBox.setClickable(true);fuelBox.setOnClickListener(v->showFuelEconomy());fuelBox.setContentDescription("Consommation : toucher pour régler");
+        fuelMode=Math.floorMod(getSharedPreferences("fuel_economy",MODE_PRIVATE).getInt("display_mode",0),FUEL_MODES.length);
+        fuelBox.setClickable(true);fuelBox.setOnClickListener(v->nextFuelMode());fuelBox.setOnLongClickListener(v->{showFuelEconomy();return true;});
+        fuelBox.setContentDescription("Consommation : toucher pour changer d’affichage, appui long pour le détail et le plein");
         fuelBig=text("— L/100",22,WHITE);fuelBig.setGravity(Gravity.CENTER);fuelBig.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         fuelSmall=text("Consommation",11,MUTED);fuelSmall.setGravity(Gravity.CENTER);fuelSmall.setMaxLines(2);
         fuelBox.addView(fuelBig,new LinearLayout.LayoutParams(-1,-2));fuelBox.addView(fuelSmall,new LinearLayout.LayoutParams(-1,-2));
@@ -2649,13 +2659,14 @@ public final class UsbDiagnosticActivity extends Activity {
         fuelEngine=EngineFrameDecoder.engine(getSharedPreferences("fuel_economy",MODE_PRIVATE).getString("engine",""));
         loadFuelEconomy();
     }
-    /** Réglage et plein de chaque moteur gardés à part : le V6 garde ses préférences d'origine. */
-    private String fuelPrefs(){return fuelEngine==null?"fuel_economy":"fuel_economy_"+fuelEngine.key;}
+    /** Plein noté de chaque moteur gardé à part. V6 : nouveau fichier, le calcul OBD ne se mélange pas aux anciens comptes d'injection. */
+    private String fuelPrefs(){return fuelEngine==null?"fuel_economy_v6_obd":"fuel_economy_"+fuelEngine.key;}
     private void loadFuelEconomy(){
-        if(fuelEngine==null)fuelEconomy.configure(FuelEconomy.ESTIMATED_FACTOR,FuelEconomy.ESTIMATE_SOURCE,FuelEconomy.MAX_GAP_MS);
+        // V6 MP7.0 : calcul des applis OBD. Plus aucun réglage (demande du 06/12/2026) : un ancien réglage enregistré est ignoré.
+        if(fuelEngine==null)fuelEconomy.configureAir();
         else fuelEconomy.configure(fuelEngine.estimatedFactor,fuelEngine.source,fuelEngine.maxGapMs);
         android.content.SharedPreferences prefs=getSharedPreferences(fuelPrefs(),MODE_PRIVATE);
-        fuelEconomy.restore(number(prefs.getString("factor","")),prefs.getString("source",""),number(prefs.getString("fill_pulse","0")),number(prefs.getString("fill_km","0")),prefs.getLong("fill_started",-1));
+        fuelEconomy.restore(Double.NaN,"",number(prefs.getString("fill_pulse","0")),number(prefs.getString("fill_km","0")),prefs.getLong("fill_started",-1));
     }
     /** Change le moteur suivi (autre voiture) : le réglage de l'ancien est gardé, le trajet repart de zéro. */
     private void useFuelEngine(EngineFrameDecoder.Engine engine){
@@ -2709,27 +2720,66 @@ public final class UsbDiagnosticActivity extends Activity {
     private void renderFuelEconomy(boolean motorLive,long now,String scope){
         if(fuelBig==null)return;
         if(scope!=null){
+            stopFuelAnimation();fuelShown=Double.NaN;fuelTarget=Double.NaN;
             if(!"—".contentEquals(fuelBig.getText()))fuelBig.setText("—");
             String small="Conso : temps d’injection non lu";
             if(!small.contentEquals(fuelSmall.getText()))fuelSmall.setText(small);
             fuelBig.setTextColor(MUTED);return;
         }
-        String mark=fuelEconomy.calibrated()?"":"≈ ";
-        String big,small;
-        double per100=fuelEconomy.litresPer100(now),perHour=fuelEconomy.litresPerHour(now),average=fuelEconomy.tripAverage();
+        // V6 : calcul des applis OBD. Autres moteurs : estimations relevées dans PP2000, jamais vérifiées (« ≈ »).
+        String mark=fuelEngine==null?"":"≈ ";
         // Autres calculateurs : en direct tant qu'une dose arrive (les groupes sont lus l'un après l'autre).
         boolean live=fuelEngine==null?motorLive:running&&fuelEconomy.live(now);
-        if(!live){big="— L/100";small=fuelEconomy.calibrated()?"Consommation réglée":"Consommation estimée · toucher pour régler";}
-        else{
-            if(!Double.isNaN(per100))big=String.format(Locale.FRANCE,"%s%.1f L/100",mark,per100);
-            else if(!Double.isNaN(perHour))big=String.format(Locale.FRANCE,"%s%.1f L/h",mark,perHour);
-            else big="— L/100";
-            small=Double.isNaN(average)?"Moyenne du trajet en attente"
-                :String.format(Locale.FRANCE,"Moyenne %s%.1f L/100 · %.0f km",mark,average,fuelEconomy.tripKm());
+        double value=Double.NaN;String unit="L/100",small;
+        if(fuelMode==0){
+            double per100=live?fuelEconomy.litresPer100(now):Double.NaN,perHour=live?fuelEconomy.litresPerHour(now):Double.NaN;
+            if(!Double.isNaN(per100))value=per100;
+            else if(!Double.isNaN(perHour)){value=perHour;unit="L/h";}
+            small=live?FUEL_MODES[0]:FUEL_MODES[0]+" · moteur non lu";
+        }else if(fuelMode==1){
+            value=fuelEconomy.tripAverage();
+            small=Double.isNaN(value)?FUEL_MODES[1]+" · trajet en cours":String.format(Locale.FRANCE,"%s · %.0f km",FUEL_MODES[1],fuelEconomy.tripKm());
+        }else{
+            value=fuelEconomy.rangeKm();unit="km";
+            small=fuelEconomy.fillStartedWall()<0?"Autonomie : appui long, « Plein fait »"
+                :Double.isNaN(value)?FUEL_MODES[2]+" · moyenne en attente"
+                :String.format(Locale.FRANCE,"%s · %.0f L restants",FUEL_MODES[2],fuelEconomy.remainingLitres());
         }
-        if(!big.contentEquals(fuelBig.getText()))fuelBig.setText(big);
         if(!small.contentEquals(fuelSmall.getText()))fuelSmall.setText(small);
-        fuelBig.setTextColor(live?WHITE:MUTED);
+        fuelBig.setTextColor(fuelMode==0&&!live?MUTED:WHITE);
+        showFuelValue(value,unit,mark);
+    }
+    /** Toucher la case : affichage suivant, comme le bouton de l'ordinateur de bord. */
+    private void nextFuelMode(){
+        fuelMode=(fuelMode+1)%FUEL_MODES.length;
+        getSharedPreferences("fuel_economy",MODE_PRIVATE).edit().putInt("display_mode",fuelMode).apply();
+        stopFuelAnimation();fuelShown=Double.NaN;fuelTarget=Double.NaN;
+        renderFuelEconomy(motorLive(),SystemClock.elapsedRealtime(),fuelScope());
+    }
+    private void stopFuelAnimation(){if(fuelAnimation!=null){fuelAnimation.cancel();fuelAnimation=null;}}
+    private static String formatFuel(double value,String unit,String mark){
+        return unit.equals("km")?String.format(Locale.FRANCE,"%s%.0f km",mark,value):String.format(Locale.FRANCE,"%s%.1f %s",mark,value,unit);
+    }
+    /** Le chiffre glisse vers la nouvelle valeur en 300 ms au lieu de sauter : affichage fluide entre deux mesures. */
+    private void showFuelValue(double target,String unit,String mark){
+        if(Double.isNaN(target)||Double.isInfinite(target)){
+            stopFuelAnimation();fuelShown=Double.NaN;fuelTarget=Double.NaN;
+            String dash="— "+unit;if(!dash.contentEquals(fuelBig.getText()))fuelBig.setText(dash);return;
+        }
+        if(Double.isNaN(fuelShown)||!unit.equals(fuelUnit)||!mark.equals(fuelMark)){
+            stopFuelAnimation();fuelShown=target;fuelTarget=target;fuelUnit=unit;fuelMark=mark;
+            String text=formatFuel(target,unit,mark);if(!text.contentEquals(fuelBig.getText()))fuelBig.setText(text);return;
+        }
+        if(target==fuelTarget)return;
+        stopFuelAnimation();
+        final double from=fuelShown;fuelTarget=target;
+        android.animation.ValueAnimator animation=android.animation.ValueAnimator.ofFloat(0f,1f);
+        animation.setDuration(FUEL_ANIMATION_MS);animation.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        animation.addUpdateListener(a->{
+            fuelShown=from+(target-from)*(Float)a.getAnimatedValue();
+            String text=formatFuel(fuelShown,unit,mark);if(!text.contentEquals(fuelBig.getText()))fuelBig.setText(text);
+        });
+        fuelAnimation=animation;animation.start();
     }
     private EditText decimalField(String hint){
         // Le pavé chiffres de la tablette ASUS n'a pas de virgule : clavier normal, seuls chiffres, virgule et point acceptés.
@@ -2752,77 +2802,29 @@ public final class UsbDiagnosticActivity extends Activity {
         String scope=fuelScope();
         if(scope!=null){
             new AlertDialog.Builder(this).setTitle("Consommation")
-                .setMessage(scope+"\n\nLa consommation se calcule avec deux choses : le débit des injecteurs, connu pour tous les moteurs du 406 Coupé, "
-                    +"et le temps d’ouverture des injecteurs, lu en direct au calculateur moteur. "
-                    +"PP406 lit cette dose sur le Bosch MP7.0 du V6 3.0 ES9J4, sur le Magneti Marelli 4.8P du 2.0 EW10J4 et sur le Bosch EDC15C2 des HDi (quantité de gazole injectée). "
+                .setMessage(scope+"\n\nSur le V6 MP7.0, PP406 calcule la consommation comme une appli OBD (pression d’admission, température d’air, régime). "
+                    +"Sur le Magneti Marelli 4.8P du 2.0 EW10J4, le 4MP2 du 2.2i et le Bosch EDC15C2 des HDi, elle l’estime depuis le temps d’injection ou la quantité de gazole injectée. "
                     +"Sur le calculateur de cette voiture, PP406 ne sait pas la lire : pas de consommation affichée plutôt qu’un chiffre faux.")
                 .setPositiveButton("Fermer",null).show();
             return;
         }
         String engine="Moteur : "+(fuelEngine==null?"V6 3.0 ES9J4 · Bosch MP7.0":fuelEngine.label)+".\n\n";
-        String state=fuelEconomy.calibrated()?"Réglée : "+fuelEconomy.source()+"."
-            :"Pas encore réglée : "+fuelEconomy.source()+(fuelEngine==null?", une injection par cycle (hypothèse non vérifiée : si le calculateur injecte à chaque tour, la vraie consommation est le double)"
-                :", positions et échelles relevées dans PP2000, pas encore vérifiées sur une voiture")+". Valeurs affichées avec « ≈ ».";
-        String dose=fuelEngine==EngineFrameDecoder.EDC15C2?"quantité injectée":"temps d’injection";
+        String how=fuelEngine==null
+            ?"Calcul des applis OBD (le MP7.0 n’a pas de débitmètre d’air) : pression d’admission, température d’air et régime lus au calculateur, "
+                +"cylindrée 2 946 cm³, rendement 85 %, mélange 14,7, essence 0,745 kg/L. Aucun réglage."
+            :"Estimation : "+fuelEconomy.source()+", positions et échelles relevées dans PP2000, pas encore vérifiées sur une voiture (valeurs avec « ≈ »).";
+        String screen="\n\nL’ordinateur de bord de la 406 Coupé ne se lit pas par la prise diagnostic (PP2000 non plus) : PP406 fait le calcul elle-même.";
         String trip=Double.isNaN(fuelEconomy.tripAverage())?"":String.format(Locale.FRANCE,"\n\nTrajet en cours : %.1f km lus · %.2f L · moyenne %.1f L/100.",fuelEconomy.tripKm(),fuelEconomy.tripLitres(),fuelEconomy.tripAverage());
-        String fill=fuelEconomy.fillStartedWall()<0?"\n\nAucun plein noté.":String.format(Locale.FRANCE,"\n\nDepuis le dernier plein noté : %.0f km lus par PP406.",fuelEconomy.fillKm());
+        double range=fuelEconomy.rangeKm();
+        String fill=fuelEconomy.fillStartedWall()<0
+            ?"\n\nAutonomie : touche « Plein fait » quand le réservoir est plein (70 L) ; PP406 retire ensuite ce qui est consommé."
+            :String.format(Locale.FRANCE,"\n\nDepuis le plein noté : %.0f km lus · %.0f L restants sur 70%s. Les km roulés sans PP406 ne sont pas comptés.",
+                fuelEconomy.fillKm(),fuelEconomy.remainingLitres(),Double.isNaN(range)?"":String.format(Locale.FRANCE," · autonomie %.0f km",range));
         new AlertDialog.Builder(this).setTitle("Consommation")
-            .setMessage(engine+state+trip+fill+"\n\nCalcul : "+dose+" × régime, lus au calculateur moteur. "
-                +"Pour afficher la même valeur que l’ordinateur de bord ou l’OBD2, règle-la sur sa moyenne, ou sur un plein à ras.")
-            .setPositiveButton("Plein fait",(d,w)->askFill())
-            .setNeutralButton("Bord ou OBD2",(d,w)->askComputerAverage())
+            .setMessage(engine+how+screen+trip+fill+"\n\nToucher la case change l’affichage : instantanée, moyenne, autonomie.")
+            .setPositiveButton("Plein fait",(d,w)->{fuelEconomy.startFill(System.currentTimeMillis());saveFuelEconomy();
+                stopFuelAnimation();fuelShown=Double.NaN;fuelTarget=Double.NaN;renderValues();})
             .setNegativeButton("Fermer",null).show();
-    }
-    private void askComputerAverage(){
-        EditText field=decimalField("Moyenne affichée, ex. 9,4");
-        // Référence choisie : l'ordinateur de bord de la voiture ou l'appli OBD2 (les deux se règlent de la même façon).
-        android.widget.RadioGroup reference=new android.widget.RadioGroup(this);
-        android.widget.RadioButton computer=new android.widget.RadioButton(this),obd=new android.widget.RadioButton(this);
-        computer.setText("Ordinateur de bord");computer.setId(View.generateViewId());
-        obd.setText("Appli OBD2");obd.setId(View.generateViewId());
-        reference.addView(computer);reference.addView(obd);reference.check(computer.getId());
-        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(24),dp(8),dp(24),0);
-        box.addView(reference,new LinearLayout.LayoutParams(-1,-2));box.addView(field,new LinearLayout.LayoutParams(-1,-2));
-        double average=fuelEconomy.tripAverage();
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Régler sur l’ordinateur de bord ou l’OBD2")
-            .setMessage(String.format(Locale.FRANCE,"1. Au départ, branche PP406 puis remets à zéro la moyenne de l’ordinateur de bord ou de l’appli OBD2.\n2. Roule au moins 5 km.\n3. Choisis la référence et tape la moyenne affichée (L/100).\n\nTrajet lu par PP406 : %.1f km%s.",
-                fuelEconomy.tripKm(),Double.isNaN(average)?"":String.format(Locale.FRANCE," · moyenne PP406 %s%.1f L/100",fuelEconomy.calibrated()?"":"≈ ",average)))
-            .setView(box).setNegativeButton("Annuler",null).setPositiveButton("Valider",null).create();
-        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            Double value=decimal(field);
-            if(value==null){field.setError("Tape la moyenne affichée");return;}
-            boolean fromObd=reference.getCheckedRadioButtonId()==obd.getId();
-            FuelEconomy.Result result=fromObd?fuelEconomy.calibrateWithReference(value,"OBD2","l’OBD2",today()):fuelEconomy.calibrateWithComputer(value,today());
-            if(!result.ok){field.setError(result.message);return;}
-            dialog.dismiss();saveFuelEconomy();renderValues();
-            new AlertDialog.Builder(this).setTitle("Consommation réglée").setMessage(result.message).setPositiveButton("OK",null).show();
-        }));
-        dialog.show();
-    }
-    private void askFill(){
-        if(fuelEconomy.fillStartedWall()<0){
-            new AlertDialog.Builder(this).setTitle("Premier plein")
-                .setMessage("Fais le plein à ras, jusqu’au premier déclic, puis valide. PP406 compte jusqu’au prochain plein à ras : là, tu taperas les litres de la pompe.")
-                .setNegativeButton("Annuler",null)
-                .setPositiveButton("Plein fait",(d,w)->{FuelEconomy.Result r=fuelEconomy.fill(0,null,System.currentTimeMillis(),today());saveFuelEconomy();
-                    new AlertDialog.Builder(this).setTitle("Plein noté").setMessage(r.message).setPositiveButton("OK",null).show();}).show();
-            return;
-        }
-        EditText litres=decimalField("Litres à la pompe, ex. 52,3");
-        EditText km=decimalField("Km au compteur journalier (facultatif)");
-        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(24),dp(8),dp(24),0);
-        box.addView(litres,new LinearLayout.LayoutParams(-1,-2));box.addView(km,new LinearLayout.LayoutParams(-1,-2));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Plein fait")
-            .setMessage(String.format(Locale.FRANCE,"Plein à ras, jusqu’au premier déclic.\nPP406 a lu %.0f km depuis le plein précédent. Si tu as roulé sans PP406, tape aussi les km du compteur journalier remis à zéro au plein précédent.",fuelEconomy.fillKm()))
-            .setView(box).setNegativeButton("Annuler",null).setPositiveButton("Valider",null).create();
-        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            Double l=decimal(litres);
-            if(l==null){litres.setError("Tape les litres de la pompe");return;}
-            FuelEconomy.Result result=fuelEconomy.fill(l,decimal(km),System.currentTimeMillis(),today());
-            dialog.dismiss();saveFuelEconomy();renderValues();
-            new AlertDialog.Builder(this).setTitle(result.ok?"Consommation réglée":"Plein noté").setMessage(result.message).setPositiveButton("OK",null).show();
-        }));
-        dialog.show();
     }
     private void showStartupChecklist(){
         String scope=outsideV6Scope();

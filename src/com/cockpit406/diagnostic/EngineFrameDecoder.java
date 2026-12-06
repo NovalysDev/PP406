@@ -8,7 +8,7 @@ import java.util.Map;
  * Positions et échelles relevées dans les fichiers PP2000 CAL&lt;n&gt;.dll fournis par le propriétaire le 05/12/2026.
  * Dans PP2000, la réponse est précédée de 5 octets d'en-tête : la position PP2000 n correspond ici à l'octet n − 5
  * de la réponse (0x61, identifiant de trame, puis les données), comme pour le MP7.2 déjà décodé.
- * Non vérifié sur une voiture : la consommation reste affichée avec « ≈ » jusqu'au réglage sur l'ordinateur de bord ou un plein.
+ * Non vérifié sur une voiture : la consommation reste affichée avec « ≈ » (plus de réglage depuis la 0.12.60).
  *
  * Calculateurs sans consommation : MP7.2 (CAL13), MP7.3 (CAL12), MM1AP (CAL29) et SL96 (CAL49) n'ont pas de temps
  * d'injection dans leurs trames PP2000. Le Sagem S2000P (CAL205/422) en a un, mais ses codes moteur cités (LFY, 6FZ, NFZ,

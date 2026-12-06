@@ -6,7 +6,9 @@ import java.util.Map;
 
 /**
  * Consommation calculée depuis la dose injectée (temps d'injection sur essence, quantité en mg par coup sur diesel)
- * et le régime lus au calculateur moteur. Par défaut le V6 3.0 ES9J4 à calculateur Bosch MP7.0 0261204407 ;
+ * et le régime lus au calculateur moteur. Depuis la 0.12.60, le V6 MP7.0 utilise le calcul des applis OBD (configureAir,
+ * pression d'admission / température d'air / régime) et plus aucun réglage ; l'historique ci-dessous reste pour le
+ * temps d'injection, gardé pour les autres moteurs. Par défaut le V6 3.0 ES9J4 à calculateur Bosch MP7.0 0261204407 ;
  * les autres calculateurs lus sont décrits dans EngineFrameDecoder et réglés par configure().
  * Estimation de départ du V6 : injecteurs Bosch 0 280 155 613 (PSA 1984 A3), 182 cm³/min à 3 bars (catalogues : 176 à 182,
  * référence donnée par le propriétaire), 6 injecteurs, une injection par injecteur et par cycle (commande par paires
@@ -57,6 +59,26 @@ public final class FuelEconomy {
     public static final double ESTIMATED_FACTOR = INJECTOR_CC_PER_MIN / 1000.0 / 60000.0 * INJECTORS * INJECTIONS_PER_INJECTOR_PER_REV;
     public static final String ESTIMATE_SOURCE = "estimation · injecteurs Bosch 0 280 155 613, 182 cm³/min";
 
+    /*
+     * V6 MP7.0 sans débitmètre d'air : même calcul qu'une appli OBD (demande du propriétaire du 06/12/2026, « elle récupère
+     * l'info que récupère l'OBD », sans réglage). Air aspiré par tour = ½ cylindrée × rendement volumétrique × P / (R·T),
+     * carburant = air ÷ 14,7, litres = kg ÷ densité. Pression tubulure, température d'air et régime lus au calculateur.
+     * L'ordinateur de bord de la 406 Coupé n'est pas lisible par la prise diagnostic (aucun BSI, combiné ni afficheur dans
+     * la fiche COUPE406 de PP2000).
+     */
+    public static final double V6_DISPLACEMENT_M3 = 2.946e-3, OBD_VOLUMETRIC_EFFICIENCY = 0.85, STOICHIOMETRIC_AFR = 14.7,
+        PETROL_KG_PER_L = 0.745, AIR_R = 287.05;
+    /** Litres par (mbar/K × tour) : ≈ 3,98e-5. */
+    public static final double AIR_FACTOR = OBD_VOLUMETRIC_EFFICIENCY * V6_DISPLACEMENT_M3 * 100 / (2 * AIR_R) / STOICHIOMETRIC_AFR / PETROL_KG_PER_L;
+    public static final String AIR_SOURCE = "calcul des applis OBD : pression d’admission, température d’air et régime, 2 946 cm³, rendement 85 %, mélange 14,7";
+    /** Réservoir de la 406 Coupé, pour l'autonomie estimée depuis le dernier plein noté. */
+    public static final double TANK_LITRES = 70;
+    /** Fenêtre de la consommation instantanée en calcul OBD (mesures plus fréquentes : deux groupes par seconde). */
+    public static final long AIR_WINDOW_MS = 2000;
+    /** Moyennes utilisées pour l'autonomie : depuis le plein au-delà de ces km, sinon celle du trajet. */
+    public static final double RANGE_FILL_KM = 10, RANGE_TRIP_KM = 2;
+
+    private boolean airBased;
     private double factor = Double.NaN;      // litres par (ms × tour), réglé sur un repère réel
     private String source = "";
     private double tripPulse, tripKm;        // depuis l'ouverture de la session moteur
@@ -76,8 +98,15 @@ public final class FuelEconomy {
      * entre deux mesures. Par défaut le V6 ES9J4 (MP7.0) ; le HDi EDC15C2 donne une dose en mg par coup.
      */
     public void configure(double estimatedFactor, String estimateSource, long maxGapMs) {
-        this.estimatedFactor = estimatedFactor; this.estimateSource = estimateSource; this.maxGapMs = maxGapMs;
+        this.estimatedFactor = estimatedFactor; this.estimateSource = estimateSource; this.maxGapMs = maxGapMs; airBased = false;
     }
+
+    /** V6 MP7.0 : calcul des applis OBD (pression, température d'air, régime) au lieu du temps d'injection. */
+    public void configureAir() {
+        configure(AIR_FACTOR, AIR_SOURCE, MAX_GAP_MS); airBased = true;
+    }
+
+    public boolean airBased() { return airBased; }
 
     public boolean calibrated() { return factor > 0 && !Double.isInfinite(factor); }
     public double factor() { return factor; }
@@ -116,6 +145,11 @@ public final class FuelEconomy {
         if (decoded == null) return;
         Double dose = decoded.get("injection_ms"), rpm = decoded.get("rpm"), speed = decoded.get("speed_kmh");
         if (dose == null) dose = decoded.get("fuel_mg_stroke");
+        if (airBased) {
+            // Pression d'admission (mbar) sur température d'air (K) : groupes 0 et 2 du MP7.0.
+            Double map = decoded.get("map_mbar"), air = decoded.get("air_r_c");
+            dose = finite(map) && finite(air) && air > -60 && air < 150 ? map / (air + 273.15) : null;
+        }
         if (finite(rpm)) { lastRpm = rpm; lastRpmAt = now; }
         if (finite(dose)) {
             if (finite(rpm)) sampleDose(dose, rpm, now);
@@ -153,9 +187,34 @@ public final class FuelEconomy {
     public double litresPerHour(long now) {
         if (lastInjectionAt < 0 || now - lastInjectionAt > maxGapMs) return Double.NaN;
         double pulse = 0, seconds = 0;
-        for (double[] w : window) if (w[0] >= now - windowMs()) { pulse += w[1]; seconds += w[2]; }
+        for (double[] w : window) if (w[0] >= now - instantWindowMs()) { pulse += w[1]; seconds += w[2]; }
         if (seconds < 0.5) return Double.NaN;
         return factorInUse() * pulse / seconds * 3600;
+    }
+
+    private long instantWindowMs() { return airBased ? AIR_WINDOW_MS : windowMs(); }
+
+    /** Plein noté pour l'autonomie, sans rien régler : le comptage des litres repart de ce plein. */
+    public void startFill(long wall) { fillStartedWall = wall; fillPulse = 0; fillKm = 0; }
+
+    /** Litres restants estimés depuis le dernier plein noté (réservoir de 70 L), ou NaN sans plein noté. */
+    public double remainingLitres() {
+        if (fillStartedWall < 0) return Double.NaN;
+        return Math.max(0, TANK_LITRES - factorInUse() * fillPulse);
+    }
+
+    /** Moyenne depuis le plein noté (au-delà de 10 km lus), sinon celle du trajet (au-delà de 2 km), sinon NaN. */
+    public double rangeAverage() {
+        if (fillStartedWall >= 0 && fillKm >= RANGE_FILL_KM && fillPulse > 0) return factorInUse() * fillPulse / fillKm * 100;
+        if (tripKm >= RANGE_TRIP_KM && tripPulse > 0) return factorInUse() * tripPulse / tripKm * 100;
+        return Double.NaN;
+    }
+
+    /** Kilomètres restants estimés jusqu'à la panne sèche, ou NaN. */
+    public double rangeKm() {
+        double litres = remainingLitres(), average = rangeAverage();
+        if (Double.isNaN(litres) || Double.isNaN(average) || average <= 0) return Double.NaN;
+        return litres / average * 100;
     }
 
     /** Consommation instantanée en litres aux 100 km quand la voiture roule, sinon NaN. */
