@@ -95,18 +95,20 @@ public final class StartupChecklistView extends View {
         text.setFakeBoldText(false);
 
         int checking = checklist.checkingIndex(now);
+        // Sans calculateur identifié : « … » sur toutes les lignes pendant 20 s, puis « N/C » (non connecté).
+        boolean searching = checklist.searching(now), offline = checklist.notConnected(now);
         float statusWidth = 0;
         text.setTextSize(size);
-        for (String w : new String[]{"erreur", "fugitif", "OK"}) statusWidth = Math.max(statusWidth, text.measureText(w));
+        for (String w : new String[]{"erreur", "fugitif", "OK", "N/C"}) statusWidth = Math.max(statusWidth, text.measureText(w));
         for (int i = 0; i < lines.size(); i++) {
             StartupChecklist.Item item = lines.get(i);
             float y = pad + row * (i + 2.15f);
             StartupChecklist.Status status = checklist.visibleStatus(i, now);
             boolean revealed = status != StartupChecklist.Status.WAITING;
-            boolean current = i == checking;
+            boolean current = i == checking || searching;
             text.setTextSize(size);
             text.setTextAlign(Paint.Align.LEFT);
-            text.setColor(revealed || current ? LABEL : DIM);
+            text.setColor(revealed || current || offline ? LABEL : DIM);
             canvas.drawText(item.label, pad, y, text);
             float labelEnd = pad + text.measureText(item.label) + 4 * density;
 
@@ -114,12 +116,13 @@ public final class StartupChecklistView extends View {
             String word = "";
             if (revealed) word = StartupChecklist.word(status);
             else if (current) {
-                int dots = (int) ((now / 250) % 4);
+                int dots = (int) ((now / 250 + (searching ? i : 0)) % 4);
                 word = dots == 0 ? "" : ".  .  .".substring(0, dots * 3 - 2);
             }
+            else if (offline) word = "N/C";
             text.setTextAlign(Paint.Align.RIGHT);
-            text.setColor(revealed ? color(status) : LABEL);
-            text.setFakeBoldText(revealed);
+            text.setColor(revealed ? color(status) : offline ? AMBER : LABEL);
+            text.setFakeBoldText(revealed || offline);
             canvas.drawText(word, right, y, text);
             text.setFakeBoldText(false);
             float statusStart = right - statusWidth - 4 * density;
@@ -132,7 +135,7 @@ public final class StartupChecklistView extends View {
                 canvas.drawText(value, statusStart, y, text);
                 leaderEnd = statusStart - text.measureText(value) - 4 * density;
             }
-            if (revealed || current) {
+            if (revealed || current || offline) {
                 leader.setColor(revealed ? DIM : Color.rgb(60, 74, 80));
                 float step = 4 * density;
                 for (float x = labelEnd; x < leaderEnd - step / 2; x += step) canvas.drawCircle(x, y - size * 0.22f, Math.max(1f, 0.9f * density), leader);

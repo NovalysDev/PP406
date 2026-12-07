@@ -69,6 +69,13 @@ public final class StartupChecklist {
         return out;
     }
 
+    /** Recherche sans calculateur identifié (07/12/2026) : « … » animés pendant 20 s, puis « N/C ». */
+    public static final long SEARCH_MS = 20000;
+    private long searchSince = -1;
+    /** Écran ouvert, ou session moteur ouverte sans calculateur identifié : la recherche (re)commence. */
+    public void search(long now) { if (!started) searchSince = now; }
+    public boolean searching(long now) { return !started && searchSince >= 0 && now - searchSince < SEARCH_MS; }
+    public boolean notConnected(long now) { return !started && searchSince >= 0 && now - searchSince >= SEARCH_MS; }
     public boolean started() { return started; }
     public boolean resolved() { return resolved; }
     public boolean unreadable() { return unreadable; }
@@ -172,7 +179,7 @@ public final class StartupChecklist {
         return index < count ? index : -1;
     }
 
-    public boolean animating(long now) { return started && checkingIndex(now) >= 0; }
+    public boolean animating(long now) { return started && checkingIndex(now) >= 0 || searching(now); }
 
     public int problems() {
         int n = 0;
@@ -193,7 +200,7 @@ public final class StartupChecklist {
     }
 
     public String title(long now) {
-        if (!started) return "Contrôle au démarrage";
+        if (!started) return searching(now) ? "Recherche des capteurs…" : notConnected(now) ? "Contrôle · non connecté" : "Contrôle au démarrage";
         if (animating(now)) return "Contrôle en cours…";
         if (unreadable) return "Défauts illisibles";
         int n = problems();

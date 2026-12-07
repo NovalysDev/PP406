@@ -264,6 +264,8 @@ public final class UsbDiagnosticActivity extends Activity {
     };
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        // L'écran ne se verrouille jamais tant que PP406 est affichée (demande du 07/12/2026).
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN);
         manager = (UsbManager) getSystemService(USB_SERVICE);
@@ -439,6 +441,7 @@ public final class UsbDiagnosticActivity extends Activity {
         dashboardColumn=new LinearLayout(this);dashboardColumn.setOrientation(LinearLayout.VERTICAL);dashboardColumn.setPadding(dp(4),dp(10),dp(4),dp(6));
         dashboardLights=new DashboardLights(this);dashboardLights.setListener(this::showLightHelp);
         dashboardColumn.addView(dashboardLights,new LinearLayout.LayoutParams(-1,dp(52)));
+        startupChecklist.search(SystemClock.elapsedRealtime());
         checklistView=new StartupChecklistView(this,startupChecklist);checklistView.setOnClickListener(v->showStartupChecklist());
         LinearLayout.LayoutParams checklistLayout=new LinearLayout.LayoutParams(-1,0,1);checklistLayout.topMargin=dp(6);
         dashboardColumn.addView(checklistView,checklistLayout);
@@ -545,6 +548,7 @@ public final class UsbDiagnosticActivity extends Activity {
             measurementGrid.addView(dials,dialsLayout);
             for(View dial:new View[]{rpmDial,speedDial}){
                 dial.setBackground(null);
+                if(dial==speedDial)dials.addView(dashboardColumn,new LinearLayout.LayoutParams(dp(210),-1));
                 FrameLayout frame=new FrameLayout(this);dials.addView(frame,new LinearLayout.LayoutParams(0,-1,1));frame.addView(dial,new FrameLayout.LayoutParams(-1,-1));
                 if(dial==rpmDial){
                     LinearLayout chronoControls=new LinearLayout(this);chronoControls.setGravity(Gravity.CENTER_VERTICAL);
@@ -568,8 +572,7 @@ public final class UsbDiagnosticActivity extends Activity {
         if(!climate){
             LinearLayout.LayoutParams mixtureLayout=new LinearLayout.LayoutParams(-1,dp(56));mixtureLayout.setMargins(0,dp(5),dp(5),0);
             measurementGrid.addView(mixtureStrip,mixtureLayout);
-            LinearLayout.LayoutParams column=new LinearLayout.LayoutParams(-1,dp(340));column.setMargins(0,dp(5),dp(5),0);
-            measurementGrid.addView(dashboardColumn,column);
+            if(phoneDials==null){LinearLayout.LayoutParams column=new LinearLayout.LayoutParams(-1,dp(340));column.setMargins(0,dp(5),dp(5),0);measurementGrid.addView(dashboardColumn,column);}
         }
     }
     private void rebuildModuleButtons(){
@@ -1732,7 +1735,7 @@ public final class UsbDiagnosticActivity extends Activity {
                 final String result=outcome+(linkResetRequired?"\nLiaison non synchronisée · rétablir le Lexia avant une nouvelle lecture.":contactCycleRequired?"\nVerrouillage interrogé : couper puis remettre le contact avant une nouvelle session.":"");
                 ui(()->{
                     if(engineChoiceDialog!=null){engineChoiceDialog.dismiss();engineChoiceDialog=null;}
-                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);operationUi.finish(result);showTab(selectedTab);setStatus(result,AMBER);refreshOperation();controls();refreshDevice();
+                    operationUi.finish(result);showTab(selectedTab);setStatus(result,AMBER);refreshOperation();controls();refreshDevice();
                     if(scan.paused()&&!globalCancel&&!stopRequested&&resumed) {
                         // The prior ECU is finished and the USB lease released
                         // before the picker can start a different engine profile.
@@ -1754,7 +1757,7 @@ public final class UsbDiagnosticActivity extends Activity {
         running = true; stopRequested = false; operationPending=false; recognizedReference=null;recognizedOtherReference=null;activeModule=pendingModule;activeProfile=pendingProfile;
         diagnosticCarId=selectedCarId;diagnosticVin=vehicleVin;
         operationUi.scan(activeModule);
-        if(activeModule.equals("motor")){motorSessionStart=SystemClock.elapsedRealtime();startupChecklist.reset();otherMotorEcu=false;fuelEconomy.beginTrip();if(checklistView!=null)checklistView.invalidate();}
+        if(activeModule.equals("motor")){motorSessionStart=SystemClock.elapsedRealtime();startupChecklist.reset();startupChecklist.search(SystemClock.elapsedRealtime());otherMotorEcu=false;fuelEconomy.beginTrip();if(checklistView!=null)checklistView.invalidate();}
         EngineFrameDecoder.Engine readEngine=EngineFrameDecoder.engine(EngineFrameDecoder.profileNumber(activeProfile),vehicleVin);
         if(readEngine!=null){useFuelEngine(readEngine);fuelEconomy.beginTrip();}
         if(activeModule.equals("climate"))climateSessionStart=SystemClock.elapsedRealtime();
@@ -1833,7 +1836,7 @@ public final class UsbDiagnosticActivity extends Activity {
         }catch(Exception e){outcome=readInterruption(e);}
         finally{
             genericSession=null;running=false;final String result=outcome;
-            ui(()->{getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);if(result.startsWith("Lecture interrompue"))readIssues.put(module,result);inlineFinish(module,result);setStatus(result,AMBER);operationSessionEnded(module,result);controls();updateOtherReading();refreshDevice();});
+            ui(()->{if(result.startsWith("Lecture interrompue"))readIssues.put(module,result);inlineFinish(module,result);setStatus(result,AMBER);operationSessionEnded(module,result);controls();updateOtherReading();refreshDevice();});
         }
     }
     private void runOtherSession(UsbDevice device,String module) {
@@ -1902,7 +1905,7 @@ public final class UsbDiagnosticActivity extends Activity {
         }catch(Exception e){outcome=readInterruption(e);}
         finally {
             otherSession=null;running=false;String message=outcome;
-            ui(()->{getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);if(message.startsWith("Lecture interrompue"))readIssues.put(module,message);inlineFinish(module,message);setStatus(message,AMBER);operationSessionEnded(module,message);controls();refreshDevice();});
+            ui(()->{if(message.startsWith("Lecture interrompue"))readIssues.put(module,message);inlineFinish(module,message);setStatus(message,AMBER);operationSessionEnded(module,message);controls();refreshDevice();});
         }
     }
     private void runSession(UsbDevice device,boolean outsideBeforeMotor) {
@@ -2006,7 +2009,7 @@ public final class UsbDiagnosticActivity extends Activity {
                 if(differentEcu)otherMotorEcu=true;
                 // Session fermée avant la lecture des défauts : pas de conclusion, et plus de points animés.
                 if(startupChecklist.started()&&!startupChecklist.resolved())startupChecklist.unavailable(SystemClock.elapsedRealtime());
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                
                 operationPending=false;
                 inlineFinish("motor",finalOutcome);
                 operationSessionEnded("motor",finalOutcome);
