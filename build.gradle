@@ -7,8 +7,8 @@ android {
         applicationId 'com.cockpit406.diagnostic'
         minSdk 24
         targetSdk 35
-        versionCode 91
-        versionName '0.12.67'
+        versionCode 92
+        versionName '0.12.68'
     }
     sourceSets { main {
         manifest.srcFile 'AndroidManifest.xml'

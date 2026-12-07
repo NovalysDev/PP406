@@ -32,7 +32,8 @@ public final class ColdEngineAdviceTest {
         check(a.update(60.0, 2900.0, 10.0, true, t += 100) == State.WARNING && a.cause() == Cause.RPM, "2 900 tr/min à 60 °C");
         check(a.update(69.0, 2900.0, 10.0, true, t += 5000) == State.WARNING, "69 °C : encore froid");
         check(a.update(70.0, 2000.0, 10.0, true, t += 5000) == State.WARM_MESSAGE, "température OK à 70 °C");
-        check(a.update(70.0, 4000.0, 60.0, true, t += 100) == State.WARM_MESSAGE && !a.warningStarted(), "moteur chaud : pas d'alerte");
+        check(a.warmStarted(), "même son quand le moteur devient chaud");
+        check(a.update(70.0, 4000.0, 60.0, true, t += 100) == State.WARM_MESSAGE && !a.warningStarted() && !a.warmStarted(), "moteur chaud : pas d'alerte, pas de deuxième son");
         check(a.update(67.0, 3000.0, 10.0, true, t += ColdEngineAdvice.OK_MESSAGE_MS) == State.HIDDEN, "67 °C après 70 : reste chaud");
         check(a.update(64.0, 2000.0, 10.0, true, t += 100) == State.COLD, "sous 65 °C : redevient froid");
         check(a.update(64.0, 2000.0, 10.0, false, t += 100) == State.HIDDEN, "pas de lecture en direct : rien");

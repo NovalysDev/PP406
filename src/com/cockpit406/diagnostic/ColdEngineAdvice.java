@@ -38,7 +38,7 @@ public final class ColdEngineAdvice {
     private State state = State.HIDDEN;
     private Cause cause = Cause.NONE;
     private double coolant = Double.NaN;
-    private boolean warningStarted;
+    private boolean warningStarted, warmStarted;
 
     /** Régime maximal conseillé pour cette température d'eau sur un moteur essence ; Integer.MAX_VALUE quand il est chaud. */
     public static int rpmLimit(double coolantC) {
@@ -67,6 +67,7 @@ public final class ColdEngineAdvice {
      */
     public State update(Double coolantC, Double rpm, Double throttleDeg, Double pedalPct, boolean diesel, boolean fresh, long now) {
         warningStarted = false;
+        warmStarted = false;
         State previous = state;
         if (!fresh || coolantC == null) {
             state = State.HIDDEN;
@@ -88,7 +89,8 @@ public final class ColdEngineAdvice {
             warningUntil = Long.MIN_VALUE;
             cause = Cause.NONE;
             // Le message « température OK » n'apparaît que si le moteur a été vu froid pendant cette lecture.
-            if (seenCold) okUntil = now + OK_MESSAGE_MS;
+            // Même son que l'alerte quand le moteur devient chaud (demande du 07/12/2026), avec « Température OK ».
+            if (seenCold) { okUntil = now + OK_MESSAGE_MS; warmStarted = true; }
             seenCold = false;
         }
         if (warm) {
@@ -119,4 +121,6 @@ public final class ColdEngineAdvice {
     public int rpmLimit() { return rpmLimit(coolant, diesel); }
     /** Vrai à chaque fois qu'une limite est dépassée (l'alerte apparaît) : son d'alerte, sans pause de 30 s. */
     public boolean warningStarted() { return warningStarted; }
+    /** Vrai une fois quand l'eau atteint 70 °C après avoir été vue froide dans cette lecture : même son que l'alerte. */
+    public boolean warmStarted() { return warmStarted; }
 }

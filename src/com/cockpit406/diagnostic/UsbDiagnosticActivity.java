@@ -2741,7 +2741,8 @@ public final class UsbDiagnosticActivity extends Activity {
         if(checklistView!=null&&checklistView.getParent()!=null)checklistView.invalidate();
         coldOverlay.show(coldAdvice);
         // Seulement le son à chaque dépassement : la voix est supprimée depuis le 07/12/2026 (demande du propriétaire).
-        if(coldAdvice.warningStarted())playColdSound();
+        // Le même son quand le moteur devient chaud (70 °C, « Température OK »), demande du 07/12/2026.
+        if(coldAdvice.warningStarted()||coldAdvice.warmStarted())playColdSound();
     }
     /** Son d'alerte moteur froid, sur le même volume que le guidage GPS (volume média de la tablette). */
     private void initAlertSound(){
@@ -2774,7 +2775,7 @@ public final class UsbDiagnosticActivity extends Activity {
                     +"Même sous ce régime, une pédale appuyée fort pour partir fort (papillon ouvert à 30° ou plus) donne le même message.\n\n"
                     +"HDi : seuils plus bas, 1 600 et 2 200 tr/min.\n\n")
                 +"Si une limite est dépassée, un son retentit et le flocon grossit au centre de l’écran avec un message. "
-                +"À 70 °C, le témoin s’éteint et « Température OK » s’affiche.\n\n"
+                +"À 70 °C, le témoin s’éteint, le même son retentit et « Température OK » s’affiche.\n\n"
                 +"L’huile chauffe moins vite que l’eau : évite les fortes charges juste après.")
             .setPositiveButton("Fermer",null)
             .show();

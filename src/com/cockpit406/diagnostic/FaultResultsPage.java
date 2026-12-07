@@ -58,18 +58,18 @@ public final class FaultResultsPage extends Dialog {
         body.addView(label(stamp(r)+"\n"+r.profile,15,MUTED));
         if(!r.notice.isEmpty())body.addView(label(r.notice,18,AMBER));
         body.addView(label("Description et état",21,WHITE));body.addView(label(entry.description,20,WHITE));
+        // 07/12/2026 : « aucun bouton d'effacement de défaut quand je sélectionne dans la liste centrale ». Le bouton est
+        // maintenant sur chaque défaut (fugitif ou non), en haut de la fiche, sans faire défiler l'explication.
+        if(eraser!=null){
+            Button erase=button("Effacer les défauts de ce calculateur…",v->{dismiss();eraser.erase(r.module);});
+            body.addView(erase,new LinearLayout.LayoutParams(-1,dp(64)));
+            body.addView(label("Le calculateur efface tous ses défauts d’un coup, pas un seul ; si la panne est toujours là, le défaut revient. PP406 sauvegarde la liste avant, puis la relit. Voiture à l’arrêt, moteur coupé, contact mis, Lexia branché.",15,MUTED));
+        }
         body.addView(label("Contexte de lecture",21,WHITE));body.addView(label(entry.context.isEmpty()?"Aucun contexte supplémentaire décodé pour cette entrée.":entry.context,17,MUTED));
         // Explication complète : ce que c'est, fugitif ou permanent, peut-on rouler, quoi vérifier.
         for(String[] section:FaultExplanations.explain(r.module,entry.description).sections){
             boolean source=section[0].equals("Source");
             body.addView(label(section[0],21,WHITE));body.addView(label(section[1],source?15:18,source?MUTED:WHITE));
-        }
-        // Demande du 07/12/2026 : un bouton pour effacer quand le défaut est fugitif.
-        if(eraser!=null&&fugitive(entry.description)){
-            body.addView(label("Effacer",21,WHITE));
-            body.addView(label("Le calculateur efface tous ses défauts d’un coup, pas un seul. PP406 sauvegarde la liste avant, puis la relit. Voiture à l’arrêt, moteur coupé, contact mis, Lexia branché.",17,MUTED));
-            Button erase=button("Effacer les défauts de ce calculateur…",v->{dismiss();eraser.erase(r.module);});
-            body.addView(erase,new LinearLayout.LayoutParams(-1,dp(64)));
         }
     }
     @Override public void onBackPressed(){if(detail)renderList();else dismiss();}
