@@ -258,6 +258,7 @@ public final class UsbDiagnosticActivity extends Activity {
                 controls();
             } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction()) && device != null && AndroidLexiaUsb.matches(device)) {
                 returnToStartupAfterClose=true;
+                resetLexiaLink(); // débrancher le Lexia remet la liaison à zéro (07/12/2026)
                 requestStop(); setStatus("LEXIA débranchée · retour à l’écran de connexion", AMBER);
             } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction()) && !running) { refreshDevice(); if (!returnToStartupAfterClose) handler.post(UsbDiagnosticActivity.this::autoConnectVisible); }
         }
@@ -984,7 +985,7 @@ public final class UsbDiagnosticActivity extends Activity {
         final String module=selectedModule;
         if(!hasReader(module))return;
         if(linkResetRequired||contactCycleRequired){
-            setStatus(linkResetRequired?"Liaison Lexia à rétablir avant la lecture":"Coupe puis remets le contact avant la lecture",AMBER);return;
+            setStatus(linkResetRequired?"Liaison Lexia interrompue · touche Lire, ou débranche et rebranche le Lexia, pour tout relancer":"Coupe puis remets le contact avant la lecture",AMBER);return;
         }
         try{if(findDevice()==null)return;}catch(IOException e){return;}
         if(!vehicleContextReady()){
@@ -1366,15 +1367,18 @@ public final class UsbDiagnosticActivity extends Activity {
         linkResetRequired=true;
         getSharedPreferences("lexia_link",MODE_PRIVATE).edit().putBoolean("resetRequired",true).putString("reason",reason).apply();
     }
+    /** Demande du 07/12/2026 : « quand une lecture est demandée ou que la valise est débranchée puis rebranchée, ça doit
+     *  tout remettre à zéro ». Avant, une réponse Lexia interrompue laissait « liaison Lexia à rétablir », enregistré même
+     *  après un redémarrage, et les lectures étaient refusées jusqu'à une confirmation. */
+    private void resetLexiaLink() {
+        linkResetRequired=false;
+        getSharedPreferences("lexia_link",MODE_PRIVATE).edit().putBoolean("resetRequired",false).remove("reason").apply();
+    }
+    /** Lecture demandée après une réponse interrompue : la liaison repart de zéro, sans fenêtre à confirmer. */
     private void confirmLinkReset(Runnable next) {
-        new AlertDialog.Builder(this).setTitle("Rétablir la liaison Lexia")
-            .setMessage("La réponse précédente n’a pas été terminée. Réenvoyer une commande peut être refusé par le boîtier encore occupé.\n\nVoiture garée, moteur arrêté et contact coupé : débranche le Lexia de la prise voiture ET de l’USB pendant 10 secondes, puis rebranche les deux et remets le contact.\n\nLa fermeture de PP406 seule ne coupe pas l’alimentation du boîtier.")
-            .setNegativeButton("Plus tard",null).setPositiveButton("Lexia débranché puis rebranché",(d,w)->{
-                if(!resumed)return;
-                linkResetRequired=false;contactCycleRequired=false;
-                getSharedPreferences("lexia_link",MODE_PRIVATE).edit().putBoolean("resetRequired",false).remove("reason").apply();
-                next.run();
-            }).show();
+        resetLexiaLink();
+        setStatus("Liaison Lexia remise à zéro · nouvelle lecture",AMBER);
+        next.run();
     }
     private VciUsbProtocol liveProtocol(AndroidLexiaUsb link,String module) {
         return new VciUsbProtocol(link,20000,(elapsed,limit)->{
@@ -1481,7 +1485,7 @@ public final class UsbDiagnosticActivity extends Activity {
         if(applyArchitecturePlan()){inlineRequested=false;inlineFinish(selectedModule,"Véhicule sélectionné");handler.post(automatic?this::autoConnectVisible:this::connectSelected);return;}
         if(selectedModule.equals("motor")&&selectedFuel.isEmpty())fuelPromptAfterConnect=true;
         if(!running&&!DiagnosticLease.held()&&(!selectedCarId.equals(diagnosticCarId)||!vehicleVin.equals(diagnosticVin))){diagnosticCarId=selectedCarId;diagnosticVin=vehicleVin;clearScanReadings();restoreRememberedProfiles();}
-        if(linkResetRequired){if(inlineRequested){inlineRequested=false;inlineFinish(selectedModule,"Résultats conservés · liaison Lexia à rétablir");return;}confirmLinkReset(()->connectProfile(profile));return;}
+        if(linkResetRequired){resetLexiaLink();setStatus("Liaison Lexia remise à zéro · nouvelle lecture",AMBER);}
         if(running) {
             if(selectedModule.equals(activeModule))return;
             if(activeModule.equals("locking")){inlineRequested=false;inlineFinish(selectedModule,"Résultats conservés · couper puis remettre le contact après le verrouillage");setStatus("Arrête la lecture Kiekert puis coupe le contact avant de changer de calculateur",AMBER);return;}
@@ -1732,7 +1736,7 @@ public final class UsbDiagnosticActivity extends Activity {
             }catch(Exception e){outcome="Recherche interrompue : "+e.getMessage();}
             finally {
                 session=null;otherSession=null;genericSession=null;running=false;globalRunning=false;ownership.close();
-                final String result=outcome+(linkResetRequired?"\nLiaison non synchronisée · rétablir le Lexia avant une nouvelle lecture.":contactCycleRequired?"\nVerrouillage interrogé : couper puis remettre le contact avant une nouvelle session.":"");
+                final String result=outcome+(linkResetRequired?"\nLiaison non synchronisée · touche Lire pour tout relancer (ou débranche et rebranche le Lexia).":contactCycleRequired?"\nVerrouillage interrogé : couper puis remettre le contact avant une nouvelle session.":"");
                 ui(()->{
                     if(engineChoiceDialog!=null){engineChoiceDialog.dismiss();engineChoiceDialog=null;}
                     operationUi.finish(result);showTab(selectedTab);setStatus(result,AMBER);refreshOperation();controls();refreshDevice();
@@ -2229,7 +2233,8 @@ public final class UsbDiagnosticActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Surveillance des défauts · Club").setMessage(FaultMonitorService.status()+"\n\nLa lecture continue quand PP406 est en arrière-plan. Le bouton Arrêter ferme la session avant de libérer le Lexia.").setNegativeButton("Fermer",null).setPositiveButton("Arrêter la surveillance",(d,w)->FaultMonitorService.stop(this)).show();return;
         }
         if(operationPending||operationUi.open||globalRunning||permissionPending||monitorStartQueued){setStatus("Termine l’opération en cours avant la surveillance",AMBER);return;}
-        if(linkResetRequired||getSharedPreferences("lexia_link",0).getBoolean("resetRequired",false)||contactCycleRequired){setStatus("Rétablis la liaison et le contact avant la surveillance",AMBER);return;}
+        resetLexiaLink();
+        if(contactCycleRequired){setStatus("Coupe puis remets le contact avant la surveillance",AMBER);return;}
         if(selectedCarId.isEmpty()||!VehicleEcuMemory.validVin(vehicleVin)){
             new AlertDialog.Builder(this).setTitle("Choisir la voiture du garage").setMessage("La surveillance associe chaque défaut au carId et au VIN de la voiture choisie dans 406 Coupé Club. Choisis cette voiture dans le garage, puis effectue un premier scan.").setPositiveButton("Garage",(d,w)->showGarageChooser()).setNegativeButton("Fermer",null).show();return;
         }
