@@ -112,6 +112,14 @@ public final class AppUpdates {
     }
     public static void setSource(Context context,String source)throws IOException{checkedUrl(source);context.getSharedPreferences("app_updates",0).edit().putString("source",source).apply();}
     public static String source(Context context){return DEFAULT_SOURCE;}
+    /** Message clair (07/12/2026) : « No address associated with hostname » veut dire « pas d’Internet sur cet appareil ». */
+    static String why(Exception e){
+        for(Throwable t=e;t!=null;t=t.getCause()){
+            if(t instanceof java.net.UnknownHostException)return "pas d’accès à Internet sur cet appareil (adresse du serveur introuvable) · connecte le Wi-Fi ou le partage de connexion du téléphone, puis réessaie";
+            if(t instanceof java.net.SocketTimeoutException||t instanceof java.net.ConnectException)return "serveur injoignable · vérifie la connexion Internet, puis réessaie";
+        }
+        return e.getMessage();
+    }
     public static void show(Activity activity,BooleanSupplier busy){new UpdateDialog(activity,busy).show();}
     private static final class UpdateDialog {
         final Activity activity;final BooleanSupplier busy;final AlertDialog dialog;final TextView status;final ProgressBar progress;final Button check,install;final Handler handler=new Handler();
@@ -120,11 +128,11 @@ public final class AppUpdates {
             this.activity=activity;this.busy=busy;
             LinearLayout body=new LinearLayout(activity);body.setOrientation(1);body.setPadding(26,12,26,8);body.setFocusableInTouchMode(true);
             TextView info=new TextView(activity);info.setText("Version installée : "+BuildInfo.VERSION+"\nConnecte la tablette à Internet, par Wi-Fi ou avec le partage de connexion du téléphone. Les mises à jour sont téléchargées directement depuis le serveur Novalys Apps. Tes données sont conservées.");body.addView(info);
-            CheckBox automatic=new CheckBox(activity);automatic.setText("Installer automatiquement à distance (tablette rootée)");automatic.setChecked(RemoteUpdatesService.enabled(activity));body.addView(automatic);
+            CheckBox automatic=new CheckBox(activity);automatic.setText("Mises à jour automatiques (sans root : Android demande « Mettre à jour »)");automatic.setChecked(RemoteUpdatesService.enabled(activity));body.addView(automatic);
             TextView remoteStatus=new TextView(activity);remoteStatus.setText(RemoteUpdatesService.status(activity));body.addView(remoteStatus);
             automatic.setOnCheckedChangeListener((button,enabled)->{
                 if(!enabled){RemoteUpdatesService.disable(activity);remoteStatus.setText(RemoteUpdatesService.status(activity));return;}
-                button.setEnabled(false);remoteStatus.setText("Autorisation root de PP406 en cours…");
+                button.setEnabled(false);remoteStatus.setText("Activation des mises à jour automatiques…");
                 RemoteUpdatesService.enable(activity,message->{if(activity.isFinishing())return;button.setEnabled(true);button.setChecked(RemoteUpdatesService.enabled(activity));remoteStatus.setText(message);});
             });
             progress=new ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);body.addView(progress);
@@ -142,14 +150,14 @@ public final class AppUpdates {
             new Thread(()->{
                 try{Release r=AppUpdates.check(address);int installed=activity.getPackageManager().getPackageInfo(PACKAGE,0).versionCode;
                     ui(()->{release=r;progress.setIndeterminate(false);progress.setProgress(0);if(r.code<=installed){status.setText("PP406 "+BuildInfo.VERSION+" est à jour sur ce serveur.");check.setText("Vérifier à nouveau");check.setOnClickListener(v->check());}else{status.setText("Version "+r.version+" disponible · "+(r.bytes/1024)+" Ko\n"+r.notes);check.setText("Télécharger "+r.version);check.setOnClickListener(v->download());}});
-                }catch(Exception e){ui(()->status.setText("Mise à jour indisponible : "+e.getMessage()));}
+                }catch(Exception e){ui(()->status.setText("Mise à jour indisponible : "+why(e)));}
                 finally{downloading=false;ui(()->{progress.setIndeterminate(false);check.setEnabled(true);});}
             },"PP406-update-check").start();
         }
         void download(){
             if(downloading||release==null)return;final Release chosen=release;downloading=true;check.setEnabled(false);status.setText("Téléchargement de PP406 "+chosen.version+"…");
             new Thread(()->{try{File file=AppUpdates.download(activity,chosen,(n,total)->ui(()->progress.setProgress((int)(n*100/total))));ui(()->{ready=file;status.setText("PP406 "+chosen.version+" téléchargée · empreinte, identité et signature vérifiées.\n"+(busy.getAsBoolean()?"Arrête le diagnostic pour installer.":"Prête à installer. Android demandera de confirmer la mise à jour."));});}
-                catch(Exception e){ui(()->status.setText("Téléchargement refusé : "+e.getMessage()));}
+                catch(Exception e){ui(()->status.setText("Téléchargement refusé : "+why(e)));}
                 finally{downloading=false;ui(()->{check.setText("Vérifier à nouveau");check.setOnClickListener(v->check());check.setEnabled(true);});}
             },"PP406-update-download").start();
         }

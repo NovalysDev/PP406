@@ -92,11 +92,11 @@ public final class StartupActivity extends Activity {
         if(intent!=null&&intent.getData()!=null)setIntent(intent);
     }
     @Override protected void onResume(){
-        super.onResume();resumed=true;
+        super.onResume();resumed=true;RemoteUpdatesService.visible=true;
         if(restartWhenResumed){restartWhenResumed=false;handler.post(this::search);}
     }
     @Override protected void onPause(){
-        resumed=false;
+        resumed=false;RemoteUpdatesService.visible=false;
         if(!opened&&!destroyed){restartWhenResumed=true;cancelAutoOpen();cancelRetry();}
         super.onPause();
     }
