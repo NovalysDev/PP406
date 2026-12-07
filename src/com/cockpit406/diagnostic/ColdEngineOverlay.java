@@ -19,7 +19,7 @@ final class ColdEngineOverlay extends FrameLayout {
     private final LinearLayout card;
     private final GradientDrawable surround = new GradientDrawable();
     private final SnowflakeView snowflake;
-    private final TextView title, message, detail, oil;
+    private final TextView title, message, detail, water, oil;
     private ColdEngineAdvice.State shown = ColdEngineAdvice.State.HIDDEN;
 
     ColdEngineOverlay(Activity activity) {
@@ -36,20 +36,27 @@ final class ColdEngineOverlay extends FrameLayout {
         surround.setCornerRadius(dp(24));
         card.setBackground(surround);
         card.setClickable(false);
-        addView(card, new FrameLayout.LayoutParams(dp(460), -2, Gravity.CENTER));
+        addView(card, new FrameLayout.LayoutParams(dp(520), -2, Gravity.CENTER));
 
         snowflake = new SnowflakeView(activity);
-        card.addView(snowflake, new LinearLayout.LayoutParams(dp(150), dp(150)));
+        card.addView(snowflake, new LinearLayout.LayoutParams(dp(130), dp(130)));
         title = label(34, WHITE);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         card.addView(title);
         message = label(20, WHITE);
         card.addView(message);
-        detail = label(16, MUTED);
+        // Lisible en roulant (07/12/2026) : la consigne en gros et en gras, l'eau à part en bleu (avant : 16, gris, une ligne).
+        detail = label(26, WHITE);
+        detail.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         LinearLayout.LayoutParams detailLayout = new LinearLayout.LayoutParams(-2, -2);
-        detailLayout.setMargins(0, dp(8), 0, 0);
+        detailLayout.setMargins(0, dp(12), 0, 0);
         card.addView(detail, detailLayout);
-        oil = label(12, MUTED);
+        water = label(24, SnowflakeView.ICE_BLUE);
+        water.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        LinearLayout.LayoutParams waterLayout = new LinearLayout.LayoutParams(-2, -2);
+        waterLayout.setMargins(0, dp(6), 0, 0);
+        card.addView(water, waterLayout);
+        oil = label(17, WHITE);
         LinearLayout.LayoutParams oilLayout = new LinearLayout.LayoutParams(-2, -2);
         oilLayout.setMargins(0, dp(10), 0, 0);
         card.addView(oil, oilLayout);
@@ -76,8 +83,10 @@ final class ColdEngineOverlay extends FrameLayout {
             message.setText("N’accélère pas trop fort :\nc’est pour sa santé.");
             int coolant = (int) Math.round(advice.coolant());
             // Même message pour un régime trop haut et pour un appui fort sur la pédale (demande du propriétaire du 06/12/2026).
-            detail.setText(String.format(Locale.FRANCE, "Reste sous %,d tr/min et appuie doucement · eau %d °C",
-                    advice.rpmLimit(), coolant));
+            detail.setText(String.format(Locale.FRANCE, "Reste sous %,d tr/min\net appuie doucement", advice.rpmLimit()));
+            detail.setVisibility(VISIBLE);
+            water.setTextColor(SnowflakeView.ICE_BLUE);
+            water.setText(String.format(Locale.FRANCE, "Eau %d °C", coolant));
             oil.setVisibility(GONE);
         } else if (state == ColdEngineAdvice.State.WARM_MESSAGE) {
             surround.setStroke(dp(3), LIME);
@@ -85,7 +94,9 @@ final class ColdEngineOverlay extends FrameLayout {
             title.setTextColor(LIME);
             title.setText("Température OK");
             message.setText("Tu peux pousser un peu.");
-            detail.setText(String.format(Locale.FRANCE, "Eau %d °C", Math.round(advice.coolant())));
+            detail.setVisibility(GONE);
+            water.setTextColor(LIME);
+            water.setText(String.format(Locale.FRANCE, "Eau %d °C", Math.round(advice.coolant())));
             oil.setText("Attention à la température de l’huile en forte charge :\nelle chauffe moins vite que l’eau.");
             oil.setVisibility(VISIBLE);
         }
