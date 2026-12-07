@@ -59,8 +59,9 @@ public final class EngineDashboard {
     }
 
     /**
-     * Rapport engagé pour le compteur de vitesse, seulement quand la base PP2000 en donne le libellé (texte ou thésaurus) :
-     * « Rapport 3eme », « Point mort », « Marche arrière »… ; rien pour « inconnu(e) ».
+     * Rapport engagé pour le compteur de vitesse, seulement quand la base PP2000 en donne le libellé (texte ou thésaurus),
+     * en court au-dessus du chiffre de vitesse : « 3eme » ou « 3ème » → « 3e », « 1 » → « 1re », « Point mort » ou
+     * « Neutre » → « N », « Marche arrière » → « R » ; rien pour « inconnu(e) ».
      */
     public static String gearCaption(int profile, Map<String, EngineMeasures.Measure> named) {
         if (named == null) return null;
@@ -68,7 +69,15 @@ public final class EngineDashboard {
             if (!m.name.startsWith("RAPPORT") || m.value != Math.rint(m.value)) continue;
             String label = EngineDiscreteValues.label(profile, m.name, Math.round(m.value));
             if (label == null || label.isEmpty() || label.startsWith("inconnu")) continue;
-            if (Character.isDigit(label.charAt(0))) return "Rapport " + label;
+            if (Character.isDigit(label.charAt(0))) {
+                int end = 0;
+                while (end < label.length() && Character.isDigit(label.charAt(end))) end++;
+                int gear = Integer.parseInt(label.substring(0, end));
+                return gear == 1 ? "1re" : gear + "e";
+            }
+            String plain = label.toLowerCase(java.util.Locale.ROOT);
+            if (plain.startsWith("point mort") || plain.startsWith("neutre")) return "N";
+            if (plain.startsWith("marche arri")) return "R";
             return Character.toUpperCase(label.charAt(0)) + label.substring(1);
         }
         return null;

@@ -221,9 +221,15 @@ public final class StartupChecklist {
             String value = item.value();
             if (!value.isEmpty()) out.append(" · ").append(value);
             out.append('\n');
-            for (String fault : item.faults) out.append("   ").append(fault).append('\n');
+            for (String fault : item.faults) {
+                out.append("   ").append(fault).append('\n');
+                // En clair, en une ligne (07/12/2026) ; l'explication complète est dans l'onglet Défauts.
+                int cut = fault.indexOf(" · ");
+                out.append("      → ").append(FaultExplanations.explain("motor", cut < 0 ? fault : fault.substring(cut + 3)).brief).append('\n');
+            }
         }
-        out.append("\nOK = le calculateur moteur n’a enregistré aucun défaut pour cet organe. ")
+        out.append("\nExplication complète de chaque défaut : onglet Défauts, toucher le code.\n")
+           .append("OK = le calculateur moteur n’a enregistré aucun défaut pour cet organe. ")
            .append("Les limites sont celles que Peugeot a programmées dans le calculateur ; PP406 n’en ajoute aucune.\n")
            .append("Erreur = défaut permanent · fugitif = défaut apparu puis disparu · ? = code non identifié.");
         return out.toString();

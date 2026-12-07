@@ -1,8 +1,14 @@
 import com.cockpit406.diagnostic.EngineFrameDecoder;
+import com.cockpit406.diagnostic.EngineMeasures;
 import com.cockpit406.diagnostic.FuelEconomy;
+import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
-/** Autres calculateurs moteur : positions relevées dans les CAL PP2000, puis consommation sur un trajet synthétique. */
+/**
+ * Autres calculateurs moteur (0.12.61) : positions relevées dans les CAL PP2000, consommation de tous les Coupé lus
+ * (2.2 HDi, 2.0 et 2.2 essence, V6 210 ch) sur des trames synthétiques. Jamais vérifié sur ces voitures.
+ */
 public final class EngineFrameDecoderTest {
     private static void check(boolean value, String what) { if (!value) throw new AssertionError(what); }
     private static boolean near(double a, double b, double tol) { return Math.abs(a - b) <= tol; }
@@ -15,15 +21,37 @@ public final class EngineFrameDecoderTest {
         return b;
     }
 
+    /** Valeur d'une mesure nommée décodée par EngineMeasures (même table que le CAL), ou null. */
+    private static Double named(int profile, byte[] data, String name) {
+        for (EngineMeasures.Measure m : EngineMeasures.decode(profile, data)) if (m.name.equals(name)) return m.value;
+        return null;
+    }
+
+    /** Les trois valeurs du calcul de conso sont celles des mesures nommées du CAL, sans temps d'injection. */
+    private static Map<String, Double> petrolFrame(int profile, byte[] data, String what) {
+        Map<String, Double> d = EngineFrameDecoder.decode(profile, data);
+        Double rpm = named(profile, data, "REGIMEMOTEUR"), map = named(profile, data, "PRESSIONTUBULURE"), air = named(profile, data, "TEMPERATUREAIR");
+        check(rpm != null && d.get("rpm") != null && near(d.get("rpm"), rpm, 1e-9), what + " régime : " + d + " / " + rpm);
+        check(map != null && d.get("map_mbar") != null && near(d.get("map_mbar"), map, 1e-9), what + " pression : " + d + " / " + map);
+        if (air != null) check(d.get("air_r_c") != null && near(d.get("air_r_c"), air, 1e-9), what + " air : " + d + " / " + air);
+        check(!d.containsKey("injection_ms"), what + " : plus de temps d'injection");
+        return d;
+    }
+
     public static void main(String[] args) {
-        // Profils pris en charge.
-        check(EngineFrameDecoder.engine(168) == EngineFrameDecoder.EDC15C2, "168 = EDC15C2");
-        check(EngineFrameDecoder.engine(207) == EngineFrameDecoder.EDC15C2 && EngineFrameDecoder.engine(468) == EngineFrameDecoder.EDC15C2, "207 et 468 = EDC15C2");
-        check(EngineFrameDecoder.engine(97) == EngineFrameDecoder.MM48P, "97 = MM48P");
+        // Profils : tous les moteurs du Coupé lus par PP406.
+        for (int hdi : new int[]{16, 168, 186, 207, 468}) check(EngineFrameDecoder.engine(hdi) == EngineFrameDecoder.EDC15C2, hdi + " = EDC15C2");
+        check(EngineFrameDecoder.engine(97) == EngineFrameDecoder.MM48P, "97 = 4.8P");
+        check(EngineFrameDecoder.engine(216) == EngineFrameDecoder.MM4MP2 && EngineFrameDecoder.engine(184) == EngineFrameDecoder.ME746, "216 = 4MP2, 184 = ME7.4.6");
+        check(EngineFrameDecoder.engine(216, "VF38CRFN812345678") == EngineFrameDecoder.MM4MP2_RFN, "4MP2 avec VIN RFN : 2.0");
+        check(EngineFrameDecoder.engine(216, "VF38C3FZ812345678") == EngineFrameDecoder.MM4MP2, "4MP2 avec VIN 3FZ : 2.2");
+        check(EngineFrameDecoder.vinEngineCode("VF38CXFZ812345678").equals("XFZ") && EngineFrameDecoder.vinEngineCode("court").isEmpty(), "code moteur du VIN");
         for (int none : new int[]{13, 12, 29, 49, 72, 205, 422}) check(!EngineFrameDecoder.supports(none), "pas de conso pour " + none);
         check(EngineFrameDecoder.engine("mm48p") == EngineFrameDecoder.MM48P && EngineFrameDecoder.engine("") == null, "clés");
         check(EngineFrameDecoder.profileNumber("read:207:10") == 207 && EngineFrameDecoder.profileNumber("motor") == -1
             && EngineFrameDecoder.profileNumber("read:x:10") == -1, "numéro de profil");
+        check(EngineFrameDecoder.MM4MP2.airBased() && EngineFrameDecoder.ME746.airBased() && !EngineFrameDecoder.EDC15C2.airBased(), "essence par l'air, HDi par la dose");
+        check(EngineFrameDecoder.EDC15C2.label.contains("HDi") && !EngineFrameDecoder.MM48P.source.contains("85 %"), "libellés");
 
         // EDC15C2 207/468 : C4 régime (octet 2) et vitesse (octet 20), C8 régime et quantité injectée (octet 5).
         Map<String, Double> c4 = EngineFrameDecoder.decode(207, frame(0xc4, 24, 2, 62, 20, 90));
@@ -31,75 +59,76 @@ public final class EngineFrameDecoderTest {
         Map<String, Double> c8 = EngineFrameDecoder.decode(468, frame(0xc8, 12, 2, 62, 5, 38));
         check(near(c8.get("fuel_mg_stroke"), 38 * 0.39216, 1e-9) && c8.containsKey("rpm"), "468 C8 : " + c8);
         check(EngineFrameDecoder.decode(207, frame(0xc0, 24, 2, 62)).isEmpty(), "207 C0 : rien d'utile");
-
         // EDC15C2 168 : C7 régime (octet 2) et vitesse (octet 11), C8 quantité injectée seule.
         Map<String, Double> c7 = EngineFrameDecoder.decode(168, frame(0xc7, 16, 2, 62, 11, 100));
         check(c7.get("speed_kmh") == 100 && c7.containsKey("rpm"), "168 C7 : " + c7);
         Map<String, Double> c8b = EngineFrameDecoder.decode(168, frame(0xc8, 12, 5, 38));
         check(c8b.containsKey("fuel_mg_stroke") && !c8b.containsKey("rpm"), "168 C8 : dose sans régime");
 
-        // MM48P : C0 régime ×32 et temps d'injection octet 6 ×0,39 ; C4 temps d'injection octet 7, vitesse octet 20.
-        Map<String, Double> m0 = EngineFrameDecoder.decode(97, frame(0xc0, 22, 2, 25, 6, 8));
-        check(m0.get("rpm") == 800 && near(m0.get("injection_ms"), 3.12, 1e-9) && !m0.containsKey("speed_kmh"), "97 C0 : " + m0);
-        Map<String, Double> m4 = EngineFrameDecoder.decode(97, frame(0xc4, 25, 2, 78, 7, 20, 20, 110));
-        check(m4.get("rpm") == 78 * 32 && near(m4.get("injection_ms"), 7.8, 1e-9) && m4.get("speed_kmh") == 110, "97 C4 : " + m4);
-        check(EngineFrameDecoder.decode(97, frame(0xc4, 10, 2, 78, 7, 20)).get("speed_kmh") == null, "97 C4 courte : sans vitesse");
-
-        // MM4MP2 (2.2i 3FZ, CAL216) : mêmes octets que le 4.8P, vitesse = brut + 2 km/h (enregistrement 0x46), 0 reste 0.
-        check(EngineFrameDecoder.engine(216) == EngineFrameDecoder.MM4MP2 && EngineFrameDecoder.engine("mm4mp2") == EngineFrameDecoder.MM4MP2, "216 = MM4MP2");
-        check(!EngineFrameDecoder.supports(184), "184 ME7.4.6 : pas d'estimation (pas de 3,41 ms)");
-        Map<String, Double> k0 = EngineFrameDecoder.decode(216, frame(0xc0, 22, 2, 25, 6, 8));
-        check(k0.get("rpm") == 800 && near(k0.get("injection_ms"), 3.12, 1e-9) && !k0.containsKey("speed_kmh"), "216 C0 : " + k0);
-        Map<String, Double> k4 = EngineFrameDecoder.decode(216, frame(0xc4, 25, 2, 78, 7, 20, 20, 108));
-        check(k4.get("rpm") == 78 * 32 && near(k4.get("injection_ms"), 7.8, 1e-9) && k4.get("speed_kmh") == 110, "216 C4 : " + k4);
-        check(EngineFrameDecoder.decode(216, frame(0xc4, 25, 2, 25, 7, 8)).get("speed_kmh") == 0, "216 à l'arrêt : 0 km/h, pas 2");
+        // Essence : régime, pression et température d'air pris dans les mesures nommées du CAL ; vitesse en C4 octet 20.
+        Map<String, Double> k4 = petrolFrame(216, frame(0xc4, 25, 2, 25, 11, 60, 14, 35, 20, 108), "216 C4");
+        check(k4.get("speed_kmh") == 110, "216 : vitesse brut + 2 km/h : " + k4);
+        check(EngineFrameDecoder.decode(216, frame(0xc4, 25, 2, 25, 14, 35)).get("speed_kmh") == 0, "216 à l'arrêt : 0 km/h, pas 2");
         check(EngineFrameDecoder.decode(216, frame(0xb0, 25, 2, 25)).isEmpty(), "216 B0 (état calculateur) : rien");
-        check(near(EngineFrameDecoder.EW12J4_FACTOR, 205 * 2 / 1000.0 / 60000.0, 1e-15), "facteur EW12J4 : " + EngineFrameDecoder.EW12J4_FACTOR);
-
-        // Réponse négative ou trop courte : refusée.
+        Map<String, Double> e4 = petrolFrame(184, frame(0xc4, 25, 2, 25, 11, 60, 14, 35, 20, 80), "184 C4");
+        check(e4.get("speed_kmh") == 100, "184 : vitesse brut × 1,25 : " + e4);
+        Map<String, Double> m0 = petrolFrame(97, frame(0xc0, 22, 2, 25, 13, 60, 15, 22), "97 C0");
+        check(!m0.containsKey("speed_kmh"), "97 C0 : pas de vitesse");
+        Map<String, Double> m4 = EngineFrameDecoder.decode(97, frame(0xc4, 25, 2, 78, 20, 110));
+        check(m4.get("rpm") == 78 * 32 && m4.get("speed_kmh") == 110, "97 C4 : régime ×32 et vitesse : " + m4);
+        // Réponse négative ou trop courte : refusée ; profil non pris en charge : vide.
         boolean refused = false;
         try { EngineFrameDecoder.decode(207, new byte[]{0x7f, 0x21, 0x12}); } catch (IllegalArgumentException e) { refused = true; }
         check(refused, "réponse négative refusée");
         check(EngineFrameDecoder.decode(13, new byte[]{0x7f}).isEmpty(), "profil non pris en charge : vide");
 
-        // Facteurs : gazole 2 injections/tour à 0,835 kg/L ; EW10J4 201 cm³/min, 2 injections/tour.
+        // Facteur gazole : 2 injections par tour, 0,835 kg/L.
         check(near(EngineFrameDecoder.DIESEL_FACTOR, 2.3952e-6, 1e-9), "facteur gazole : " + EngineFrameDecoder.DIESEL_FACTOR);
-        check(near(EngineFrameDecoder.EW10J4_FACTOR, 6.7e-6, 1e-12), "facteur EW10J4 : " + EngineFrameDecoder.EW10J4_FACTOR);
 
-        // HDi 168 : un tour de lecture toutes les 3 s, C7 puis C8 1,5 s plus tard. 15 mg à 2000 tr/min, 100 km/h.
+        // 2.2 HDi 168 : un tour de lecture toutes les 3 s, C7 puis C8 1,5 s plus tard. 14,9 mg à 2000 tr/min, 100 km/h.
         EngineFrameDecoder.Engine hdi = EngineFrameDecoder.EDC15C2;
         FuelEconomy f = new FuelEconomy();
         f.configure(hdi.estimatedFactor, hdi.source, hdi.maxGapMs);
         f.beginTrip();
-        Map<String, Double> dose = EngineFrameDecoder.decode(168, frame(0xc8, 12, 5, 38)); // 14,902 mg
+        Map<String, Double> dose = EngineFrameDecoder.decode(168, frame(0xc8, 12, 5, 38));
         double mg = dose.get("fuel_mg_stroke");
         f.sample(dose, 0);
         check(!f.live(0), "dose sans régime lu : pas comptée");
         long t = 1000;
         for (; t < 601_000; t += 3000) {
-            Map<String, Double> head = new java.util.HashMap<>(); head.put("rpm", 2000.0); head.put("speed_kmh", 100.0);
+            Map<String, Double> head = new HashMap<>(); head.put("rpm", 2000.0); head.put("speed_kmh", 100.0);
             f.sample(head, t);
             f.sample(dose, t + 1500);
         }
-        double expectedPerHour = mg * 2000 * EngineFrameDecoder.DIESEL_FACTOR * 60;
-        check(f.live(t - 1500) && near(f.litresPerHour(t - 1500), expectedPerHour, 0.01), "L/h HDi : " + f.litresPerHour(t - 1500) + " attendu " + expectedPerHour);
+        double hdiPerHour = mg * 2000 * EngineFrameDecoder.DIESEL_FACTOR * 60;
+        check(f.live(t - 1500) && near(f.litresPerHour(t - 1500), hdiPerHour, 0.01), "L/h HDi : " + f.litresPerHour(t - 1500) + " attendu " + hdiPerHour);
         check(near(f.tripKm(), 600_000 / 3_600_000.0 * 100, 0.1), "km lus : " + f.tripKm());
-        check(near(f.tripAverage(), expectedPerHour, 0.05), "moyenne HDi à 100 km/h : " + f.tripAverage());
-        check(f.source().contains("EDC15C2") && !f.calibrated(), "source estimation HDi");
-        // Plus de 8 s sans dose : plus en direct.
+        check(near(f.tripAverage(), hdiPerHour, 0.05), "moyenne HDi à 100 km/h : " + f.tripAverage());
+        check(f.source().contains("EDC15C2") && !f.calibrated() && !f.airBased(), "source HDi");
         check(!f.live(t - 1500 + 8001) && Double.isNaN(f.litresPerHour(t - 1500 + 8001)), "lecture arrêtée");
 
-        // EW10J4 au ralenti : 3,12 ms à 800 tr/min ≈ 1,0 L/h.
+        // 2.2 EW12J4 (4MP2) : air calculé avec la cylindrée 2 230 cm³ et le remplissage au régime, trames lues toutes les 2 s.
+        EngineFrameDecoder.Engine ew12 = EngineFrameDecoder.MM4MP2;
         FuelEconomy p = new FuelEconomy();
-        p.configure(EngineFrameDecoder.MM48P.estimatedFactor, EngineFrameDecoder.MM48P.source, EngineFrameDecoder.MM48P.maxGapMs);
+        p.configureAir(ew12.displacementM3, ew12.source, ew12.maxGapMs);
         p.beginTrip();
-        for (long s = 0; s <= 60_000; s += 2000) p.sample(m0, s);
-        check(near(p.litresPerHour(60_000), 3.12 * 800 * 6.7e-6 * 60, 0.001), "ralenti EW10J4 : " + p.litresPerHour(60_000));
+        check(p.airBased() && !p.loadBased(), "2.2 : calcul par l'air");
+        for (long s = 0; s <= 60_000; s += 2000) p.sample(k4, s);
+        double rpm = k4.get("rpm"), map = k4.get("map_mbar"), air = k4.get("air_r_c");
+        double ve = FuelEconomy.volumetricEfficiency(rpm);
+        double airKgPerHour = rpm / 120.0 * ve * 2.230e-3 * (map * 100) / (287.05 * (air + 273.15)) * 3600;
+        double ew12PerHour = airKgPerHour / 14.7 / 0.745;
+        check(near(p.litresPerHour(60_000), ew12PerHour, 0.01), "2.2 : " + p.litresPerHour(60_000) + " attendu " + ew12PerHour);
+        // Trame avec la pression sans la température (4MP2 C0) : la dernière température lue sert.
+        Map<String, Double> noAir = new HashMap<>(k4); noAir.remove("air_r_c");
+        double before = p.tripLitres();
+        p.sample(noAir, 62_000);
+        check(p.tripLitres() > before, "pression sans température : dernière température reprise");
+        double carried = p.tripLitres();
+        p.sample(noAir, 62_000 + ew12.maxGapMs + 3000);
+        check(p.tripLitres() == carried && !p.live(62_000 + ew12.maxGapMs + 3000), "température trop ancienne : pas de calcul inventé");
 
-        // Le V6 garde son estimation d'origine.
-        FuelEconomy v6 = new FuelEconomy();
-        check(v6.factorInUse() == FuelEconomy.ESTIMATED_FACTOR && v6.source().equals(FuelEconomy.ESTIMATE_SOURCE), "V6 inchangé");
-        System.out.println("EngineFrameDecoderTest OK · HDi " + String.format(java.util.Locale.FRANCE, "%.2f", expectedPerHour)
-            + " L/h · EW10J4 ralenti " + String.format(java.util.Locale.FRANCE, "%.2f", p.litresPerHour(60_000)) + " L/h");
+        System.out.println("EngineFrameDecoderTest OK · 2.2 HDi " + String.format(Locale.FRANCE, "%.2f", hdiPerHour)
+            + " L/h à 2 000 tr/min · 2.2 essence " + String.format(Locale.FRANCE, "%.2f L/h à %.0f tr/min, %.0f mbar, %.0f °C", ew12PerHour, rpm, map, air));
     }
 }

@@ -42,7 +42,7 @@ public final class EngineDashboardTest {
         Map<String, EngineMeasures.Measure> a = named(216, frame(0xc4, 24, 20, 48, 22, 3), frame(0xc0, 24, 2, 100, 3, 140));
         check(EngineDashboard.rpm(a).value == 3200, "régime 216 : " + EngineDashboard.rpm(a).value);
         check(EngineDashboard.speed(a) != null, "vitesse 216");
-        check("Rapport 3eme".equals(EngineDashboard.gearCaption(216, a)), "rapport 216 : " + EngineDashboard.gearCaption(216, a));
+        check("3e".equals(EngineDashboard.gearCaption(216, a)), "rapport 216 : " + EngineDashboard.gearCaption(216, a));
         List<EngineMeasures.Measure> cards = EngineDashboard.cards(a.values());
         check(!cards.isEmpty() && cards.size() <= EngineDashboard.MAX_CARDS, "cases 216 : " + cards.size());
         for (EngineMeasures.Measure m : cards) check(!m.raw && !m.name.startsWith("REGIME") && !m.name.startsWith("RAPPORT"), "case brute ou en double : " + m.name);
@@ -51,16 +51,16 @@ public final class EngineDashboardTest {
         check(battery, "case batterie 216");
 
         // HDi (207) : rapport « 4 » ; point mort et marche arrière par le thésaurus PP2000.
-        check("Rapport 4".equals(EngineDashboard.gearCaption(207, named(207, frame(0xc4, 24, 22, 4)))), "rapport HDi");
-        check("Point mort".equals(EngineDashboard.gearCaption(207, named(207, frame(0xc4, 24, 22, 0)))), "point mort HDi");
-        check("Marche arrière".equals(EngineDashboard.gearCaption(207, named(207, frame(0xc4, 24, 22, 7)))), "marche arrière HDi");
-        check("Neutre".equals(EngineDashboard.gearCaption(216, named(216, frame(0xc4, 24, 22, 0)))), "neutre 2.2i");
+        check("4e".equals(EngineDashboard.gearCaption(207, named(207, frame(0xc4, 24, 22, 4)))), "rapport HDi");
+        check("N".equals(EngineDashboard.gearCaption(207, named(207, frame(0xc4, 24, 22, 0)))), "point mort HDi");
+        check("R".equals(EngineDashboard.gearCaption(207, named(207, frame(0xc4, 24, 22, 7)))), "marche arrière HDi");
+        check("N".equals(EngineDashboard.gearCaption(216, named(216, frame(0xc4, 24, 22, 0)))), "neutre 2.2i");
         check(EngineDashboard.gearCaption(184, named(184, frame(0xc4, 24, 22, 0))) == null, "184 inconnu(e) non affiché");
         // 2.0 4.8P : libellés du rapport au thésaurus → pas de rapport dans le compteur.
         check(EngineDashboard.gearCaption(97, named(97, frame(0xc3, 24, 22, 3))) == null, "rapport 97 non affiché");
         // V6 ME7.4.6 : vitesse sous le nom VITESSE_VEHICULE.
         Map<String, EngineMeasures.Measure> v6 = named(184, frame(0xc4, 24, 22, 131), frame(0xc0, 24, 2, 20));
-        check(EngineDashboard.rpm(v6).value == 800 && "Rapport 3ème".equals(EngineDashboard.gearCaption(184, v6)), "V6 184");
+        check(EngineDashboard.rpm(v6).value == 800 && "3e".equals(EngineDashboard.gearCaption(184, v6)), "V6 184");
         check(EngineDashboard.rpm(null) == null && EngineDashboard.cards(null).isEmpty(), "aucune mesure");
 
         // HDi (CAL207 _TRAMEC34345 : brut × 0,99608 − 40, push -0x28) : eau convertie pour l'alerte moteur froid, pédale en %.

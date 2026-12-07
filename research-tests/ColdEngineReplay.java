@@ -23,7 +23,7 @@ public final class ColdEngineReplay {
             ColdEngineAdvice advice = new ColdEngineAdvice();
             Double coolant = null, throttle = null;
             long first = -1;
-            int warnings = 0, voices = 0;
+            int warnings = 0;
             StringBuilder list = new StringBuilder();
             for (String line : Files.readAllLines(Paths.get(path), StandardCharsets.UTF_8)) {
                 if (!line.contains("\"command\"") || !NAME.matcher(line).find() || !STATUS.matcher(line).find()) continue;
@@ -42,14 +42,13 @@ public final class ColdEngineReplay {
                 }
                 State before = advice.state();
                 State state = advice.update(coolant, rpm, throttle, coolant != null, now);
-                if (advice.speakWarning()) voices++;
                 if (state == State.WARNING && before != State.WARNING) {
                     warnings++;
                     if (warnings <= 12) list.append(String.format(Locale.FRANCE, "    %6.0f s · eau %.0f °C · %.0f tr/min · papillon %.1f° · cause %s%n",
                         (now - first) / 1000.0, coolant, rpm, throttle == null ? Double.NaN : throttle, advice.cause()));
                 }
             }
-            System.out.println(Paths.get(path).getFileName() + " : " + warnings + " alertes, " + voices + " annonces vocales");
+            System.out.println(Paths.get(path).getFileName() + " : " + warnings + " alertes");
             System.out.print(list);
         }
     }

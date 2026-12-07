@@ -1,62 +1,74 @@
 import com.cockpit406.diagnostic.FuelEconomy;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
-/** V6 MP7.0 : consommation calculée comme une appli OBD (pression, température d'air, régime), autonomie depuis le plein. */
+/**
+ * V6 MP7.0 (0.12.61) : consommation calculée sur la « charge » du calculateur (air qu'il fait entrer, en ms), deux
+ * injections par cycle, injecteurs 182 cm³/min ; autonomie depuis le plein. Trames synthétiques.
+ */
 public final class FuelObdTest {
     private static void check(boolean value, String what) { if (!value) throw new AssertionError(what); }
 
-    private static Map<String, Double> frame(double rpm, double map, double air, Double speed, Double injection) {
+    private static Map<String, Double> frame(double rpm, double load, Double speed) {
         Map<String, Double> m = new LinkedHashMap<>();
-        m.put("rpm", rpm); m.put("map_mbar", map); m.put("air_r_c", air);
+        m.put("rpm", rpm); m.put("load_ms", load); m.put("injection_ms", load * 0.6); m.put("map_mbar", 450.0); m.put("air_r_c", 10.0);
         if (speed != null) m.put("speed_kmh", speed);
-        if (injection != null) m.put("injection_ms", injection);
         return m;
     }
 
-    /** Formule écrite à part : kg d'air/h = tr/min / 120 × 0,85 × 2,946 L × P / (R·T) × 3 600, ÷ 14,7, ÷ 0,745. */
-    private static double expectedLitresPerHour(double rpm, double mbar, double airC) {
-        double kgAirPerHour = rpm / 120.0 * 0.85 * 2.946e-3 * (mbar * 100) / (287.05 * (airC + 273.15)) * 3600;
-        return kgAirPerHour / 14.7 / 0.745;
+    /** Écrit à part : 6 injecteurs × 1 injection par tour × charge (ms) × 182 cm³/min, en L/h. */
+    private static double expectedLitresPerHour(double rpm, double loadMs) {
+        double ccPerMs = 182.0 / 60000.0;
+        double injectionsPerHour = rpm * 60 * 6;
+        return injectionsPerHour * loadMs * ccPerMs / 1000.0;
     }
 
     public static void main(String[] args) {
-        // Ralenti du 06/12 au matin (802 tr/min, 452 mbar, air 2 °C) : 3,14 L/h, comme une appli OBD sans débitmètre.
+        // Courbe de remplissage mesurée sur le V6 : bornée aux extrémités, interpolée entre les points.
+        check(FuelEconomy.volumetricEfficiency(0) == 0.55 && FuelEconomy.volumetricEfficiency(800) == 0.55, "remplissage au ralenti");
+        check(Math.abs(FuelEconomy.volumetricEfficiency(2000) - 0.70) < 1e-12, "remplissage à 2 000 tr/min");
+        check(FuelEconomy.volumetricEfficiency(7000) == 0.95 && Double.isNaN(FuelEconomy.volumetricEfficiency(Double.NaN)) == false, "haut régime");
+        check(Math.abs(FuelEconomy.LOAD_FACTOR - 2 * FuelEconomy.ESTIMATED_FACTOR) < 1e-15, "charge : deux fois l'ancienne estimation (2 injections par cycle)");
+
+        // Ralenti chaud : 802 tr/min, charge 1,8 ms.
         FuelEconomy f = new FuelEconomy();
-        f.configureAir();
-        check(f.airBased() && !f.calibrated(), "calcul OBD sans réglage");
+        f.configureLoad();
+        check(f.airBased() && f.loadBased() && !f.calibrated() && f.source().contains("MP7.0"), "charge du calculateur, sans réglage");
         f.beginTrip();
         long t = 0;
-        for (int i = 0; i < 30; i++, t += 350) f.sample(frame(802, 452, 2, 0.0, 3.8), t);
+        for (int i = 0; i < 30; i++, t += 350) f.sample(frame(802, 1.8, 0.0), t);
         double idle = f.litresPerHour(t - 350);
-        check(Math.abs(idle - expectedLitresPerHour(802, 452, 2)) < 0.01 && Math.abs(idle - 3.14) < 0.02, "ralenti : " + idle);
+        check(Math.abs(idle - expectedLitresPerHour(802, 1.8)) < 0.01, "ralenti : " + idle + " attendu " + expectedLitresPerHour(802, 1.8));
         check(Double.isNaN(f.litresPer100(t - 350)), "arrêté : L/h, pas de L/100");
 
-        // Le temps d'injection est ignoré : une trame sans pression ni température ne compte pas.
+        // Le temps d'injection et la pression sont ignorés : une trame sans charge ne compte pas.
         double before = f.tripLitres();
-        Map<String, Double> injectionOnly = new LinkedHashMap<>();
-        injectionOnly.put("rpm", 3000.0); injectionOnly.put("injection_ms", 9.0);
-        f.sample(injectionOnly, t); t += 350;
-        check(Math.abs(f.tripLitres() - before) < 1e-12, "temps d'injection ignoré");
+        Map<String, Double> noLoad = new LinkedHashMap<>();
+        noLoad.put("rpm", 3000.0); noLoad.put("injection_ms", 9.0); noLoad.put("map_mbar", 900.0); noLoad.put("air_r_c", 20.0);
+        f.sample(noLoad, t); t += 350;
+        check(Math.abs(f.tripLitres() - before) < 1e-12, "sans charge : rien compté");
 
-        // 90 km/h stabilisé, 2 500 tr/min, 600 mbar, air 20 °C, 2 minutes.
+        // 90 km/h stabilisé, 2 500 tr/min, charge 3,0 ms, 2 minutes.
         FuelEconomy c = new FuelEconomy();
-        c.configureAir(); c.beginTrip(); c.startFill(1_000L);
+        c.configureLoad(); c.beginTrip(); c.startFill(1_000L);
         check(c.remainingLitres() == FuelEconomy.TANK_LITRES && Double.isNaN(c.rangeKm()), "plein noté : 70 L, autonomie en attente");
         long u = 0;
-        for (int i = 0; i < 343; i++, u += 350) c.sample(frame(2500, 600, 20, 90.0, null), u);
-        double perHour = expectedLitresPerHour(2500, 600, 20), per100 = c.litresPer100(u - 350);
+        for (int i = 0; i < 343; i++, u += 350) c.sample(frame(2500, 3.0, 90.0), u);
+        double perHour = expectedLitresPerHour(2500, 3.0), per100 = c.litresPer100(u - 350);
         check(Math.abs(per100 - perHour / 90 * 100) < 0.05, "90 km/h : " + per100 + " attendu " + perHour / 90 * 100);
         check(c.tripKm() > 2.9 && Math.abs(c.tripAverage() - per100) < 0.1, "moyenne " + c.tripAverage() + " sur " + c.tripKm() + " km");
         double remaining = c.remainingLitres(), range = c.rangeKm();
         check(Math.abs(remaining - (70 - c.tripLitres())) < 1e-9, "litres restants " + remaining);
-        check(Math.abs(range - remaining / c.tripAverage() * 100) < 0.5 && range > 400 && range < 600, "autonomie " + range);
+        check(Math.abs(range - remaining / c.tripAverage() * 100) < 0.5 && range > 600 && range < 900, "autonomie " + range);
 
-        // Autres moteurs : configure() revient au temps d'injection.
+        // Autres moteurs : configure() revient à la dose lue (HDi), configureAir() au calcul par l'air.
         c.configure(FuelEconomy.ESTIMATED_FACTOR, FuelEconomy.ESTIMATE_SOURCE, FuelEconomy.MAX_GAP_MS);
-        check(!c.airBased(), "autre moteur : dose");
-        System.out.println(String.format(java.util.Locale.FRANCE,
+        check(!c.airBased() && !c.loadBased(), "dose");
+        c.configureAir(2.230e-3, "essai", 8000);
+        check(c.airBased() && !c.loadBased(), "air");
+        System.out.println(String.format(Locale.FRANCE,
             "FuelObdTest OK · ralenti %.2f L/h · 90 km/h %.1f L/100 · autonomie %.0f km (%.1f L restants)", idle, per100, range, remaining));
     }
 }

@@ -23,7 +23,8 @@ public final class StartupChecklistView extends View {
         super(context);
         this.checklist = checklist;
         density = context.getResources().getDisplayMetrics().scaledDensity;
-        text.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        // Semi-gras depuis le 07/12/2026 : le trait fin ne se lisait pas en roulant.
+        text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         leader.setColor(DIM);
         setClickable(true);
         setContentDescription("Contrôle au démarrage : toucher pour le détail");
@@ -46,14 +47,34 @@ public final class StartupChecklistView extends View {
         }
     }
 
+    /**
+     * Réduit la taille si la ligne la plus longue (libellé, pointillés, valeur la plus large, « erreur ») déborde de la
+     * colonne. La place de la valeur est réservée avec « 0000 mbar » pour que la taille ne change pas quand une valeur arrive.
+     */
+    private float fitWidth(List<StartupChecklist.Item> lines, float size, float width, float pad) {
+        if (width <= 0) return size;
+        text.setTextSize(size);
+        float widest = 0, status = 0;
+        for (StartupChecklist.Item item : lines) widest = Math.max(widest, text.measureText(item.label));
+        text.setFakeBoldText(true);
+        for (String w : new String[]{"erreur", "fugitif", "OK"}) status = Math.max(status, text.measureText(w));
+        text.setFakeBoldText(false);
+        text.setTextSize(size * 0.86f);
+        float value = text.measureText("1000 mbar");
+        float need = 2 * pad + widest + value + status + 20 * density;
+        return need > width ? size * width / need : size;
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         long now = SystemClock.elapsedRealtime();
         List<StartupChecklist.Item> lines = checklist.lines();
         float width = getWidth(), height = getHeight();
         float pad = 4 * density;
-        float row = Math.min(18 * density, (height - pad) / (lines.size() + 1.4f));
-        float size = Math.min(12.5f * density, row * 0.72f);
+        // Plus grand depuis le 07/12/2026 (12,5 → 18 au plus) tant que la hauteur et la largeur de la colonne le permettent.
+        float row = Math.min(27 * density, (height - pad) / (lines.size() + 1.4f));
+        float size = Math.min(18f * density, row * 0.78f);
+        size = fitWidth(lines, size, width, pad);
 
         text.setTextSize(size * 1.05f);
         text.setFakeBoldText(true);

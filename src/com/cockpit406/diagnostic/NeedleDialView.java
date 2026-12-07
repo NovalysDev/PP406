@@ -72,7 +72,8 @@ public final class NeedleDialView extends View {
             needleAlpha=NeedleDial.startupAlpha(instrument,angle,now);
         }
         NeedleDial.paintReading(surface,instrument,shown,getWidth(),getHeight(),angle,needleColor,needleAlpha);
-        if(caption!=null&&!selfTest){float h=getHeight(),r=Math.min(getWidth()*.43f,h*.36f);surface.text(caption,getWidth()/2f,h*.49f-r*.30f,Math.max(10,h*.062f),0xffd6f139,true);}
+        // Rapport engagé (« 5e », « N »…) en petit, juste au-dessus du chiffre de vitesse (07/12/2026).
+        if(caption!=null&&!selfTest){float h=getHeight();surface.text(caption,getWidth()/2f,h*.685f,Math.max(10,h*.064f),0xffd6f139,true);}
         this.canvas=null;
         if(flash)postInvalidateDelayed(NeedleDial.FAST_FLASH_HALF_MS);
         else if(reading.fresh&&lastSampleStamp>0&&!expired)postInvalidateDelayed(Math.max(1,3000-(now-lastSampleStamp)));

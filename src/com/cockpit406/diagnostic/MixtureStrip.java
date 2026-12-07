@@ -29,20 +29,25 @@ final class MixtureStrip extends LinearLayout {
         background.setCornerRadius(dp(8));
         setBackground(background);
 
-        TextView name = text("Mélange", 13, MUTED);
-        addView(name, new LayoutParams(dp(78), -2));
+        // Lisible en roulant (07/12/2026) : 18, 21 et 15 au lieu de 13, 18 et 11, en semi-gras.
+        TextView name = text("Mélange", 18, MUTED);
+        name.setTypeface(MEDIUM);
+        addView(name, new LayoutParams(dp(96), -2));
         bar = new Bar(context);
         addView(bar, new LayoutParams(0, -1, 1));
         LinearLayout words = new LinearLayout(context);
         words.setOrientation(VERTICAL);
         words.setPadding(dp(14), 0, 0, 0);
-        state = text("—", 18, WHITE);
-        detail = text("Aucune mesure en direct", 11, MUTED);
+        state = text("—", 21, WHITE);
+        detail = text("Aucune mesure en direct", 15, MUTED);
+        detail.setTypeface(MEDIUM);
         words.addView(state);
         words.addView(detail);
         addView(words, new LayoutParams(dp(300), -2));
         show(MixtureEstimate.Kind.NONE, Double.NaN);
     }
+
+    private static final android.graphics.Typeface MEDIUM = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL);
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
@@ -109,7 +114,8 @@ final class MixtureStrip extends LinearLayout {
             rect.set(lean + dp(1), mid - half, rich - dp(1), mid + half);
             canvas.drawRoundRect(rect, half, half, paint);
             paint.setColor(MUTED);
-            paint.setTextSize(dp(11));
+            paint.setTextSize(dp(15));
+            paint.setTypeface(MEDIUM);
             float labelY = getHeight() - dp(3);
             paint.setTextAlign(Paint.Align.LEFT);
             canvas.drawText("pauvre", left, labelY, paint);

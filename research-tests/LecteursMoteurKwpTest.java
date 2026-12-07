@@ -50,6 +50,8 @@ public final class LecteursMoteurKwpTest {
                     ecu[2] = 25;      // régime brut
                     ecu[6] = 8;       // temps d'injection en C0 (4MP2 : octet 6)
                     ecu[7] = 9;       // temps d'injection en C4 (4MP2 : octet 7)
+                    ecu[11] = 60;     // température d'air en C4 (4MP2 et ME7.4.6 : octet 11)
+                    ecu[14] = 35;     // pression d'admission en C4 (4MP2 et ME7.4.6 : octet 14)
                     ecu[20] = 48;     // vitesse en C4 (octet 20)
                 }
                 out = new byte[5 + ecu.length];
@@ -97,7 +99,9 @@ public final class LecteursMoteurKwpTest {
         List<String> sent = run(dir, 216, "MM4MP2", mm4mp2, 0x10, true, m);
         check(sent.equals(Arrays.asList("8d01:", "8d04:", "8d04:", "8d0c:ff00", "8d07:c08001", "8d07:c18001", "8d07:c28001",
             "8d07:c38001", "8d07:c48001", "8d07:c58001", "8d07:b0", "8d02:")), "216 envoyé : " + sent);
-        check(m.get("rpm") == 800 && Math.abs(m.get("injection_ms") - 9 * 0.39) < 1e-9 && m.get("speed_kmh") == 50, "216 mesures : " + m);
+        // 0.12.61 : la conso des essence se calcule sur l'air (pression, température, régime), plus sur le temps d'injection.
+        check(m.get("rpm") == 800 && m.get("map_mbar") != null && m.get("map_mbar") > 0 && m.get("air_r_c") != null
+            && !m.containsKey("injection_ms") && m.get("speed_kmh") == 50, "216 mesures : " + m);
 
         // 184 : ME7.4.6, initialisation rapide 81 10 F1 81 ; groupes LECTURE_PARAM (21 Cx 80 01 dans le programme).
         String[][] me746 = {
@@ -107,7 +111,7 @@ public final class LecteursMoteurKwpTest {
         Map<String, Double> v = new LinkedHashMap<>();
         sent = run(dir, 184, "ME746", me746, 0x10, false, v);
         check(sent.size() == 12 && sent.get(0).equals("5a01:8110f18103") && sent.get(11).equals("5a02:"), "184 envoyé : " + sent);
-        check(v.isEmpty(), "184 : pas de conso tant que le temps d'injection n'est pas confirmé : " + v);
+        check(v.get("rpm") != null && v.get("map_mbar") != null && v.get("speed_kmh") == 48 * 1.25 && !v.containsKey("injection_ms"), "184 : conso par l'air : " + v);
 
         // Ordre d'essai d'après le VIN : seul le module moteur change, rien n'est retiré.
         List<String> cands = Arrays.asList("motor", "read:168:10", "read:72:10", "read:12:10", "read:97:10", "read:216:10", "read:184:10");
@@ -128,6 +132,7 @@ public final class LecteursMoteurKwpTest {
         check(!EngineCodeOrder.contradicts("motor", "read:216:10", cands, "VF38C3FZ212345678", t), "2.2i en 4MP2 : gardé");
         check(!EngineCodeOrder.contradicts("motor", "read:168:10", Arrays.asList("motor", "read:168:10"), "VF38C3FZ212345678", t), "pas de 4MP2 proposé : gardé");
         check(!EngineCodeOrder.contradicts("motor", "motor", cands, "VF38CXFZ212345678", t), "V6 XFZ en MP7.0 : gardé");
-        System.out.println("Lecteurs 216 et 184 : session simulée complète, 4MP2 800 tr/min · 3,51 ms · 50 km/h ; ordre par VIN correct");
+        System.out.println("Lecteurs 216 et 184 : session simulée complète, 4MP2 800 tr/min · " + m.get("map_mbar") + " mbar · 50 km/h ; ME7.4.6 "
+            + v.get("map_mbar") + " mbar · 60 km/h ; ordre par VIN correct");
     }
 }

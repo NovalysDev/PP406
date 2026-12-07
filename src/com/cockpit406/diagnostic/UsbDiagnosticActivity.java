@@ -176,8 +176,10 @@ public final class UsbDiagnosticActivity extends Activity {
     private double fuelShown=Double.NaN,fuelTarget=Double.NaN;
     private String fuelUnit="",fuelMark="";
     private MixtureStrip mixtureStrip;
-    private android.speech.tts.TextToSpeech voice;
-    private boolean voiceReady;
+    /** Son choisi par le propriétaire le 07/12/2026 (La Sonothèque, « COMCell Message 2 »), joué à chaque dépassement moteur froid. */
+    private android.media.SoundPool alertSounds;
+    private int coldSound;
+    private volatile boolean coldSoundReady;
     private final Map<TextView,Integer> colorTargets=new java.util.IdentityHashMap<>();
     private final Map<TextView,android.animation.ValueAnimator> colorAnimations=new java.util.IdentityHashMap<>();
     private final Runnable backupTicker=new Runnable(){public void run(){saveFuelEconomy();TripBackups.kick(UsbDiagnosticActivity.this,liveRecording,null);if(!destroyed)handler.postDelayed(this,30000);}};
@@ -344,12 +346,14 @@ public final class UsbDiagnosticActivity extends Activity {
         if(scanEquipmentDialog!=null){scanEquipmentDialog.dismiss();scanEquipmentDialog=null;}
         if(batteryWarning!=null)batteryWarning.close();
         if(gpsSpeed!=null)gpsSpeed.stop();
-        if(voice!=null){voice.shutdown();voice=null;voiceReady=false;}
+        if(alertSounds!=null){alertSounds.release();alertSounds=null;coldSoundReady=false;}
         for(android.animation.ValueAnimator animation:colorAnimations.values())animation.cancel();
         stopFuelAnimation();
         unregisterReceiver(receiver); super.onDestroy();
     }
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    /** Semi-gras des petits textes de l'écran de conduite : plus lisible qu'un trait fin sur fond sombre. */
+    private static final Typeface MEDIUM=Typeface.create("sans-serif-medium",Typeface.NORMAL);
     private TextView text(String value, int size, int color) {
         TextView view = new TextView(this); view.setText(value); view.setTextSize(size); view.setTextColor(color);
         view.setFontFeatureSettings("tnum"); return view;
@@ -383,7 +387,7 @@ public final class UsbDiagnosticActivity extends Activity {
         ((FrameLayout)findViewById(android.R.id.content)).addView(coldOverlay,new FrameLayout.LayoutParams(-1,-1));
         batteryOverlay=new BatteryOverlay(this);
         ((FrameLayout)findViewById(android.R.id.content)).addView(batteryOverlay,new FrameLayout.LayoutParams(-1,-1));
-        initVoice();
+        initAlertSound();
         boolean compactTop=getResources().getConfiguration().screenWidthDp<1000;
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);content.addView(top,new LinearLayout.LayoutParams(-1,dp(50)));
         Button menu=button("PP406 ☰\n"+BuildInfo.VERSION,v->showMainMenu());menu.setTextSize(14);top.addView(menu,new LinearLayout.LayoutParams(dp(compactTop?110:148),-1));
@@ -391,8 +395,8 @@ public final class UsbDiagnosticActivity extends Activity {
         top.addView(state,new LinearLayout.LayoutParams(0,-1,1));
         coldSnowflake=new SnowflakeView(this);coldSnowflake.setVisibility(View.GONE);coldSnowflake.setOnClickListener(v->showColdEngineHelp());
         top.addView(coldSnowflake,new LinearLayout.LayoutParams(dp(46),dp(46)));
-        status=text("Aucune connexion",13,AMBER);status.setMaxLines(1);status.setEllipsize(android.text.TextUtils.TruncateAt.END);state.addView(status);
-        age=text("diagnostique · aucune mesure",11,MUTED);age.setMaxLines(1);state.addView(age);
+        status=text("Aucune connexion",15,AMBER);status.setTypeface(MEDIUM);status.setMaxLines(1);status.setEllipsize(android.text.TextUtils.TruncateAt.END);state.addView(status);
+        age=text("diagnostique · aucune mesure",13,MUTED);age.setTypeface(MEDIUM);age.setMaxLines(1);state.addView(age);
         start=button("▶ Scan",v->connectGlobal());start.setContentDescription("Lancer manuellement le scan des calculateurs");top.addView(start,new LinearLayout.LayoutParams(dp(compactTop?120:158),-1));
         readValuesButton=button("Lire les valeurs",v->runPrimaryAction());top.addView(readValuesButton,new LinearLayout.LayoutParams(dp(compactTop?120:155),-1));
         Button compare=button("Comparatifs",v->FuelComparisonDialog.show(this));top.addView(compare,new LinearLayout.LayoutParams(dp(compactTop?100:130),-1));
@@ -423,7 +427,7 @@ public final class UsbDiagnosticActivity extends Activity {
         logInfo=text("Un journal privé est conservé à chaque essai.",12,MUTED);
         measurementGrid=new LinearLayout(this);measurementGrid.setOrientation(LinearLayout.VERTICAL);
         mixtureStrip=new MixtureStrip(this);mixtureStrip.setOnClickListener(v->showMixtureHelp());
-        LinearLayout.LayoutParams mixtureLayout=new LinearLayout.LayoutParams(-1,dp(48));mixtureLayout.setMargins(0,dp(5),dp(5),0);
+        LinearLayout.LayoutParams mixtureLayout=new LinearLayout.LayoutParams(-1,dp(56));mixtureLayout.setMargins(0,dp(5),dp(5),0);
         valuePage.addView(measurementGrid,new LinearLayout.LayoutParams(-1,0,1));
         valuePage.addView(mixtureStrip,mixtureLayout); // tout en bas, sous les valeurs en direct
         dashboardColumn=new LinearLayout(this);dashboardColumn.setOrientation(LinearLayout.VERTICAL);dashboardColumn.setPadding(dp(4),dp(10),dp(4),dp(6));
@@ -436,8 +440,9 @@ public final class UsbDiagnosticActivity extends Activity {
         fuelMode=Math.floorMod(getSharedPreferences("fuel_economy",MODE_PRIVATE).getInt("display_mode",0),FUEL_MODES.length);
         fuelBox.setClickable(true);fuelBox.setOnClickListener(v->nextFuelMode());fuelBox.setOnLongClickListener(v->{showFuelEconomy();return true;});
         fuelBox.setContentDescription("Consommation : toucher pour changer d’affichage, appui long pour le détail et le plein");
-        fuelBig=text("— L/100",22,WHITE);fuelBig.setGravity(Gravity.CENTER);fuelBig.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-        fuelSmall=text("Consommation",11,MUTED);fuelSmall.setGravity(Gravity.CENTER);fuelSmall.setMaxLines(2);
+        // Lisible en roulant (07/12/2026) : chiffre 32 au lieu de 22, ligne du dessous 16 au lieu de 11, en semi-gras.
+        fuelBig=text("— L/100",32,WHITE);fuelBig.setGravity(Gravity.CENTER);fuelBig.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        fuelSmall=text("Consommation",16,MUTED);fuelSmall.setGravity(Gravity.CENTER);fuelSmall.setMaxLines(2);fuelSmall.setTypeface(MEDIUM);
         fuelBox.addView(fuelBig,new LinearLayout.LayoutParams(-1,-2));fuelBox.addView(fuelSmall,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout.LayoutParams fuelLayout=new LinearLayout.LayoutParams(-1,-2);fuelLayout.topMargin=dp(4);
         dashboardColumn.addView(fuelBox,fuelLayout);
@@ -445,7 +450,7 @@ public final class UsbDiagnosticActivity extends Activity {
         for(String[] signal:allDisplaySignals()){
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(12),dp(8),dp(8),dp(6));
             card.setBackground(background(PANEL));card.setOnClickListener(v->showValueGuide(signal));valueCards.put(signal[0],card);
-            TextView label=text(signal[1],12,MUTED);label.setMaxLines(1);label.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(label);
+            TextView label=text(signal[1],18,MUTED);label.setMaxLines(1);label.setEllipsize(android.text.TextUtils.TruncateAt.END);label.setTypeface(MEDIUM);card.addView(label);
             addValueField(card,signal);
         }
         rpmDial=new NeedleDialView(this,NeedleDial.Instrument.RPM);rpmDial.setBackground(background(PANEL));rpmDial.setOnClickListener(v->showValueGuide(SIGNALS[0]));
@@ -1637,7 +1642,7 @@ public final class UsbDiagnosticActivity extends Activity {
         diagnosticCarId=selectedCarId;diagnosticVin=vehicleVin;
         operationUi.scan(activeModule);
         if(activeModule.equals("motor")){motorSessionStart=SystemClock.elapsedRealtime();startupChecklist.reset();otherMotorEcu=false;fuelEconomy.beginTrip();if(checklistView!=null)checklistView.invalidate();}
-        EngineFrameDecoder.Engine readEngine=EngineFrameDecoder.engine(EngineFrameDecoder.profileNumber(activeProfile));
+        EngineFrameDecoder.Engine readEngine=EngineFrameDecoder.engine(EngineFrameDecoder.profileNumber(activeProfile),vehicleVin);
         if(readEngine!=null){useFuelEngine(readEngine);fuelEconomy.beginTrip();}
         if(activeModule.equals("climate"))climateSessionStart=SystemClock.elapsedRealtime();
         controls();
@@ -1982,8 +1987,9 @@ public final class UsbDiagnosticActivity extends Activity {
     }
     private void addValueField(LinearLayout parent,String[] signal){
         TextView value=text("—",32,WHITE);value.setTypeface(Typeface.DEFAULT,Typeface.BOLD);value.setGravity(Gravity.CENTER_VERTICAL);value.setSingleLine(true);
-        fields.put(signal[0],value);parent.addView(value,new LinearLayout.LayoutParams(-1,0,1));parent.addView(text(signal[2],11,MUTED));
-        TextView guide=text("—",10,MUTED);guide.setMaxLines(1);guide.setEllipsize(android.text.TextUtils.TruncateAt.END);valueGuides.put(signal[0],guide);parent.addView(guide);
+        TextView unit=text(signal[2],16,MUTED);unit.setTypeface(MEDIUM);
+        fields.put(signal[0],value);parent.addView(value,new LinearLayout.LayoutParams(-1,0,1));parent.addView(unit);
+        TextView guide=text("—",14,MUTED);guide.setMaxLines(1);guide.setEllipsize(android.text.TextUtils.TruncateAt.END);valueGuides.put(signal[0],guide);parent.addView(guide);
     }
     private void showMeasurements(){
         if(measurementGrid==null)return;
@@ -2004,7 +2010,8 @@ public final class UsbDiagnosticActivity extends Activity {
             measurementGrid.addView(dials,dialsLayout);
             for(View dial:new View[]{rpmDial,speedDial}){
                 dial.setBackground(null);
-                if(dial==speedDial)dials.addView(dashboardColumn,new LinearLayout.LayoutParams(dp(236),-1));
+                // Colonne du milieu 270 dp (au lieu de 236) : place pour le contrôle au démarrage en plus grand (07/12/2026).
+                if(dial==speedDial)dials.addView(dashboardColumn,new LinearLayout.LayoutParams(dp(270),-1));
                 LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);
                 FrameLayout frame=new FrameLayout(this);dials.addView(frame,cell);frame.addView(dial,new FrameLayout.LayoutParams(-1,-1));
                 if(dial==rpmDial){
@@ -2526,7 +2533,7 @@ public final class UsbDiagnosticActivity extends Activity {
             renderDial(rpmDial,"rpm",motorLive,now);renderDial(speedDial,"speed_kmh",motorLive,now);
             // Rapport engagé lu par le calculateur (script LEXIA du MP7.0) : affiché seulement s'il est récent.
             String gear=freshMotorValue("gear",now)?Mp70Decoder.gearLabel(values.get("gear")):null;
-            speedDial.setCaption(gear==null?null:gear.equals("N")?"N":"Rapport "+gear);
+            speedDial.setCaption(gear);
         }
         if(motorPage&&selectedTab==0)for(String[] signal:DISPLAY_SIGNALS) {
             if(valueCards.get(signal[0]).getParent()==null)continue;
@@ -2616,54 +2623,62 @@ public final class UsbDiagnosticActivity extends Activity {
         renderFuelEconomy(motorLive,now,fuelScope());
         if(checklistView!=null&&checklistView.getParent()!=null)checklistView.invalidate();
         coldOverlay.show(coldAdvice);
-        if(coldAdvice.speakWarning())speak("Moteur froid. N’accélère pas trop fort, c’est pour sa santé.");
-        if(coldAdvice.speakOk())speak("Température OK.");
+        // Seulement le son à chaque dépassement : la voix est supprimée depuis le 07/12/2026 (demande du propriétaire).
+        if(coldAdvice.warningStarted())playColdSound();
     }
-    private void initVoice(){
-        if(voice!=null)return;
+    /** Son d'alerte moteur froid, sur le même volume que le guidage GPS (volume média de la tablette). */
+    private void initAlertSound(){
+        if(alertSounds!=null)return;
         try{
-            voice=new android.speech.tts.TextToSpeech(this,status->{
-                android.speech.tts.TextToSpeech engine=voice;
-                if(status!=android.speech.tts.TextToSpeech.SUCCESS||engine==null)return;
-                int result=engine.setLanguage(Locale.FRANCE);
-                voiceReady=result!=android.speech.tts.TextToSpeech.LANG_MISSING_DATA&&result!=android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED;
-            });
-        }catch(RuntimeException e){voice=null;voiceReady=false;}
+            android.media.AudioAttributes attributes=new android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+            android.media.SoundPool pool=new android.media.SoundPool.Builder().setMaxStreams(1).setAudioAttributes(attributes).build();
+            pool.setOnLoadCompleteListener((loaded,id,status)->{if(id==coldSound&&status==0)coldSoundReady=true;});
+            alertSounds=pool;
+            coldSound=pool.load(this,R.raw.alerte_moteur_froid,1);
+        }catch(RuntimeException e){alertSounds=null;coldSoundReady=false;}
     }
-    private void speak(String sentence){
-        if(!voiceReady||voice==null||!getSharedPreferences("display_alerts",MODE_PRIVATE).getBoolean("cold_engine_voice",true))return;
-        voice.speak(sentence,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"pp406-moteur-froid");
+    /** Joue le son d'alerte (rien s'il n'est pas encore chargé). */
+    private void playColdSound(){
+        android.media.SoundPool pool=alertSounds;
+        if(pool!=null&&coldSoundReady)pool.play(coldSound,1f,1f,1,0,1f);
     }
     private void showColdEngineHelp(){
-        android.content.SharedPreferences prefs=getSharedPreferences("display_alerts",MODE_PRIVATE);
-        boolean spoken=prefs.getBoolean("cold_engine_voice",true);
         boolean diesel=coldAdvice.diesel()&&coldAdvice.state()!=ColdEngineAdvice.State.HIDDEN;
         Double coolant=coldAdvice.state()!=ColdEngineAdvice.State.HIDDEN?Double.valueOf(coldAdvice.coolant()):values.get("coolant_r_c");
         String current=coolant==null?"":coolant>=ColdEngineAdvice.WARM_C?String.format(Locale.FRANCE,"Eau maintenant : %.0f °C · moteur chaud.\n\n",coolant)
             :String.format(Locale.FRANCE,"Eau maintenant : %.0f °C · reste sous %,d tr/min.\n\n",coolant,ColdEngineAdvice.rpmLimit(coolant,diesel));
         new AlertDialog.Builder(this).setTitle("Moteur froid")
-            .setMessage(current+"Le témoin flocon, entre les compteurs, reste allumé en bleu tant que l’eau n’a pas atteint 80 °C.\n\n"
-                +(diesel?"HDi : régime conseillé moins de 1 600 tr/min sous 40 °C, puis moins de 2 200 tr/min de 40 à 80 °C (le diesel tourne moins haut : zone rouge à 5 000 au lieu de 6 400).\n"
+            .setMessage(current+"Le témoin flocon, entre les compteurs, reste allumé en bleu tant que l’eau n’a pas atteint 70 °C.\n\n"
+                +(diesel?"HDi : régime conseillé moins de 1 600 tr/min sous 40 °C, puis moins de 2 200 tr/min de 40 à 70 °C (le diesel tourne moins haut : zone rouge à 5 000 au lieu de 6 400).\n"
                     +"Même sous ce régime, une pédale enfoncée à 37 % ou plus (pied levé 6 %, pied à fond 87 %) donne le même message.\n\n"
-                  :"Régime conseillé : moins de 2 000 tr/min sous 40 °C, puis moins de 2 800 tr/min de 40 à 80 °C.\n"
+                  :"Régime conseillé : moins de 2 000 tr/min sous 40 °C, puis moins de 2 800 tr/min de 40 à 70 °C.\n"
                     +"Même sous ce régime, une pédale appuyée fort pour partir fort (papillon ouvert à 30° ou plus) donne le même message.\n\n"
                     +"HDi : seuils plus bas, 1 600 et 2 200 tr/min.\n\n")
-                +"Si une limite est dépassée, le flocon grossit au centre de l’écran avec un message"+(spoken?", dit aussi à voix haute":"")+". "
-                +"À 80 °C, le témoin s’éteint et « Température OK » s’affiche.\n\n"
+                +"Si une limite est dépassée, un son retentit et le flocon grossit au centre de l’écran avec un message. "
+                +"À 70 °C, le témoin s’éteint et « Température OK » s’affiche.\n\n"
                 +"L’huile chauffe moins vite que l’eau : évite les fortes charges juste après.")
             .setPositiveButton("Fermer",null)
-            .setNeutralButton(spoken?"Couper la voix":"Activer la voix",(d,w)->prefs.edit().putBoolean("cold_engine_voice",!spoken).apply())
             .show();
     }
     private void restoreFuelEconomy(){
         fuelEngine=EngineFrameDecoder.engine(getSharedPreferences("fuel_economy",MODE_PRIVATE).getString("engine",""));
         loadFuelEconomy();
     }
-    /** Plein noté de chaque moteur gardé à part. V6 : nouveau fichier, le calcul OBD ne se mélange pas aux anciens comptes d'injection. */
-    private String fuelPrefs(){return fuelEngine==null?"fuel_economy_v6_obd":"fuel_economy_"+fuelEngine.key;}
+    /**
+     * Plein noté de chaque moteur gardé à part. 0.12.61 : nouveaux fichiers, les litres comptés avec l'ancien calcul (trop haut)
+     * ne se mélangent pas au nouveau ; le plein noté est à refaire.
+     */
+    private String fuelPrefs(){
+        if(fuelEngine==null)return "fuel_economy_v6_charge";
+        return fuelEngine.airBased()?"fuel_economy_"+fuelEngine.key+"_air":"fuel_economy_"+fuelEngine.key;
+    }
     private void loadFuelEconomy(){
-        // V6 MP7.0 : calcul des applis OBD. Plus aucun réglage (demande du 06/12/2026) : un ancien réglage enregistré est ignoré.
-        if(fuelEngine==null)fuelEconomy.configureAir();
+        // Aucun réglage (demande du 06/12/2026) : un ancien réglage enregistré est ignoré.
+        // V6 MP7.0 : charge du calculateur ; autres essence : air calculé ; HDi : gazole injecté lu au calculateur.
+        if(fuelEngine==null)fuelEconomy.configureLoad();
+        else if(fuelEngine.airBased())fuelEconomy.configureAir(fuelEngine.displacementM3,fuelEngine.source,fuelEngine.maxGapMs);
         else fuelEconomy.configure(fuelEngine.estimatedFactor,fuelEngine.source,fuelEngine.maxGapMs);
         android.content.SharedPreferences prefs=getSharedPreferences(fuelPrefs(),MODE_PRIVATE);
         fuelEconomy.restore(Double.NaN,"",number(prefs.getString("fill_pulse","0")),number(prefs.getString("fill_km","0")),prefs.getLong("fill_started",-1));
@@ -2673,9 +2688,9 @@ public final class UsbDiagnosticActivity extends Activity {
         if(engine==fuelEngine)return;
         saveFuelEconomy();fuelEngine=engine;loadFuelEconomy();fuelEconomy.beginTrip();saveFuelEconomy();
     }
-    /** Mesures d'un autre calculateur moteur (HDi EDC15C2, 2.0 EW10J4 Magneti Marelli 4.8P). */
+    /** Mesures d'un autre calculateur moteur (2.2 HDi EDC15C2, 2.0 4.8P, 2.0 ou 2.2 4MP2, V6 210 ch ME7.4.6). */
     private void genericFuelSample(int profileId,Map<String,Double> sample,long now){
-        EngineFrameDecoder.Engine engine=EngineFrameDecoder.engine(profileId);if(engine==null||!running)return;
+        EngineFrameDecoder.Engine engine=EngineFrameDecoder.engine(profileId,vehicleVin);if(engine==null||!running)return;
         useFuelEngine(engine);fuelEconomy.sample(sample,now);
         if(fuelBig!=null)renderFuelEconomy(motorLive(),now,fuelScope());
     }
@@ -2722,12 +2737,12 @@ public final class UsbDiagnosticActivity extends Activity {
         if(scope!=null){
             stopFuelAnimation();fuelShown=Double.NaN;fuelTarget=Double.NaN;
             if(!"—".contentEquals(fuelBig.getText()))fuelBig.setText("—");
-            String small="Conso : temps d’injection non lu";
+            String small="Conso : calculateur non lu";
             if(!small.contentEquals(fuelSmall.getText()))fuelSmall.setText(small);
             fuelBig.setTextColor(MUTED);return;
         }
-        // V6 : calcul des applis OBD. Autres moteurs : estimations relevées dans PP2000, jamais vérifiées (« ≈ »).
-        String mark=fuelEngine==null?"":"≈ ";
+        // Plus de « ≈ » (demande du 06/12/2026) : même affichage pour tous les moteurs.
+        String mark="";
         // Autres calculateurs : en direct tant qu'une dose arrive (les groupes sont lus l'un après l'autre).
         boolean live=fuelEngine==null?motorLive:running&&fuelEconomy.live(now);
         double value=Double.NaN;String unit="L/100",small;
@@ -2802,17 +2817,17 @@ public final class UsbDiagnosticActivity extends Activity {
         String scope=fuelScope();
         if(scope!=null){
             new AlertDialog.Builder(this).setTitle("Consommation")
-                .setMessage(scope+"\n\nSur le V6 MP7.0, PP406 calcule la consommation comme une appli OBD (pression d’admission, température d’air, régime). "
-                    +"Sur le Magneti Marelli 4.8P du 2.0 EW10J4, le 4MP2 du 2.2i et le Bosch EDC15C2 des HDi, elle l’estime depuis le temps d’injection ou la quantité de gazole injectée. "
+                .setMessage(scope+"\n\nPP406 calcule la consommation sur le V6 3.0 (Bosch MP7.0 et ME7.4.6), le 2.0 EW10J4 (Magneti Marelli 4.8P ou 4MP2), "
+                    +"le 2.2 EW12J4 (4MP2) et le 2.2 HDi (Bosch EDC15C2). Le 2.0 XU10J4R (Bosch MP5.2) n’est pas lu par PP406. "
                     +"Sur le calculateur de cette voiture, PP406 ne sait pas la lire : pas de consommation affichée plutôt qu’un chiffre faux.")
                 .setPositiveButton("Fermer",null).show();
             return;
         }
         String engine="Moteur : "+(fuelEngine==null?"V6 3.0 ES9J4 · Bosch MP7.0":fuelEngine.label)+".\n\n";
         String how=fuelEngine==null
-            ?"Calcul des applis OBD (le MP7.0 n’a pas de débitmètre d’air) : pression d’admission, température d’air et régime lus au calculateur, "
-                +"cylindrée 2 946 cm³, rendement 85 %, mélange 14,7, essence 0,745 kg/L. Aucun réglage."
-            :"Estimation : "+fuelEconomy.source()+", positions et échelles relevées dans PP2000, pas encore vérifiées sur une voiture (valeurs avec « ≈ »).";
+            ?"Calcul : air que le calculateur fait entrer (sa « charge » en ms), deux injections par cycle, injecteurs Bosch 182 cm³/min, "
+                +"mélange 14,7. Aucun réglage. Depuis la 0.12.61 : l’ancien calcul des applis OBD (remplissage fixe 85 %) comptait jusqu’à 4 L/100 de trop en ville."
+            :"Calcul : "+fuelEconomy.source()+". Aucun réglage. Positions relevées dans PP2000, pas encore vérifiées sur une voiture.";
         String screen="\n\nL’ordinateur de bord de la 406 Coupé ne se lit pas par la prise diagnostic (PP2000 non plus) : PP406 fait le calcul elle-même.";
         String trip=Double.isNaN(fuelEconomy.tripAverage())?"":String.format(Locale.FRANCE,"\n\nTrajet en cours : %.1f km lus · %.2f L · moyenne %.1f L/100.",fuelEconomy.tripKm(),fuelEconomy.tripLitres(),fuelEconomy.tripAverage());
         double range=fuelEconomy.rangeKm();

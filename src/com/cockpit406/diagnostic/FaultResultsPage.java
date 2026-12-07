@@ -41,7 +41,9 @@ public final class FaultResultsPage extends Dialog {
             if(!r.notice.isEmpty())group.addView(label(r.notice,17,AMBER));
             for(String note:r.notes)group.addView(label(note,16,MUTED));
             for(FaultReport.Entry entry:r.entries){
-                Button item=button(entry.code+" · "+entry.preview()+"\nVoir le détail ›",v->renderDetail(r,entry));item.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);item.setPadding(dp(14),dp(12),dp(14),dp(12));
+                // En clair sous le libellé (demande du 07/12/2026 : « ça ne me dit pas ce que c'est »).
+                String brief=FaultExplanations.explain(r.module,entry.description).brief;
+                Button item=button(entry.code+" · "+entry.preview()+"\n"+brief+"\nExplication complète ›",v->renderDetail(r,entry));item.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);item.setPadding(dp(14),dp(12),dp(14),dp(12));
                 group.addView(item,new LinearLayout.LayoutParams(-1,-2));
             }
         }
@@ -52,7 +54,11 @@ public final class FaultResultsPage extends Dialog {
         if(!r.notice.isEmpty())body.addView(label(r.notice,18,AMBER));
         body.addView(label("Description et état",21,WHITE));body.addView(label(entry.description,20,WHITE));
         body.addView(label("Contexte de lecture",21,WHITE));body.addView(label(entry.context.isEmpty()?"Aucun contexte supplémentaire décodé pour cette entrée.":entry.context,17,MUTED));
-        body.addView(label("Contrôles",21,WHITE));body.addView(label("La description ci-dessus reprend les informations disponibles pour ce profil. Une description non confirmée reste signalée. Aucune procédure de contrôle supplémentaire n’est encore associée à cette entrée.",17,MUTED));
+        // Explication complète : ce que c'est, fugitif ou permanent, peut-on rouler, quoi vérifier.
+        for(String[] section:FaultExplanations.explain(r.module,entry.description).sections){
+            boolean source=section[0].equals("Source");
+            body.addView(label(section[0],21,WHITE));body.addView(label(section[1],source?15:18,source?MUTED:WHITE));
+        }
     }
     @Override public void onBackPressed(){if(detail)renderList();else dismiss();}
 }
