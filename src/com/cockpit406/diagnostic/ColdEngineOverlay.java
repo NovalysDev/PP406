@@ -28,10 +28,12 @@ final class ColdEngineOverlay extends FrameLayout {
         setClickable(false);
         setFocusable(false);
 
+        // Smartphone couché (hauteur < 450 dp) : flocon et titre plus petits pour que tout tienne à l'écran.
+        boolean low = getResources().getConfiguration().screenHeightDp < 450;
         card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(dp(28), dp(20), dp(28), dp(20));
+        card.setPadding(dp(28), dp(low ? 10 : 20), dp(28), dp(low ? 10 : 20));
         surround.setColor(Color.argb(235, 17, 25, 33));
         surround.setCornerRadius(dp(24));
         card.setBackground(surround);
@@ -39,8 +41,8 @@ final class ColdEngineOverlay extends FrameLayout {
         addView(card, new FrameLayout.LayoutParams(dp(520), -2, Gravity.CENTER));
 
         snowflake = new SnowflakeView(activity);
-        card.addView(snowflake, new LinearLayout.LayoutParams(dp(130), dp(130)));
-        title = label(34, WHITE);
+        card.addView(snowflake, new LinearLayout.LayoutParams(dp(low ? 70 : 130), dp(low ? 70 : 130)));
+        title = label(low ? 26 : 34, WHITE);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         card.addView(title);
         message = label(20, WHITE);

@@ -18,6 +18,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -389,8 +390,9 @@ public final class UsbDiagnosticActivity extends Activity {
         ((FrameLayout)findViewById(android.R.id.content)).addView(batteryOverlay,new FrameLayout.LayoutParams(-1,-1));
         initAlertSound();
         boolean compactTop=getResources().getConfiguration().screenWidthDp<1000;
-        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);content.addView(top,new LinearLayout.LayoutParams(-1,dp(50)));
-        Button menu=button("PP406 ☰\n"+BuildInfo.VERSION,v->showMainMenu());menu.setTextSize(14);top.addView(menu,new LinearLayout.LayoutParams(dp(compactTop?110:148),-1));
+        final boolean phone=phoneLayout();
+        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);content.addView(top,new LinearLayout.LayoutParams(-1,dp(phone?46:50)));
+        Button menu=button(phone?"☰":"PP406 ☰\n"+BuildInfo.VERSION,v->{if(phone)togglePhoneDrawer();else showMainMenu();});menu.setTextSize(phone?24:14);top.addView(menu,new LinearLayout.LayoutParams(dp(phone?58:compactTop?110:148),-1));
         LinearLayout state=new LinearLayout(this);state.setOrientation(LinearLayout.VERTICAL);state.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(state,new LinearLayout.LayoutParams(0,-1,1));
         coldSnowflake=new SnowflakeView(this);coldSnowflake.setVisibility(View.GONE);coldSnowflake.setOnClickListener(v->showColdEngineHelp());
@@ -428,7 +430,11 @@ public final class UsbDiagnosticActivity extends Activity {
         measurementGrid=new LinearLayout(this);measurementGrid.setOrientation(LinearLayout.VERTICAL);
         mixtureStrip=new MixtureStrip(this);mixtureStrip.setOnClickListener(v->showMixtureHelp());
         LinearLayout.LayoutParams mixtureLayout=new LinearLayout.LayoutParams(-1,dp(56));mixtureLayout.setMargins(0,dp(5),dp(5),0);
-        valuePage.addView(measurementGrid,new LinearLayout.LayoutParams(-1,0,1));
+        if(phone){
+            measurementScroll=new ScrollView(this);measurementScroll.addView(measurementGrid,new ScrollView.LayoutParams(-1,-2));
+            valuePage.addView(measurementScroll,new LinearLayout.LayoutParams(-1,0,1));
+            measurementScroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(b-t!=ob-ot)handler.post(this::fitPhoneDials);});
+        }else valuePage.addView(measurementGrid,new LinearLayout.LayoutParams(-1,0,1));
         valuePage.addView(mixtureStrip,mixtureLayout); // tout en bas, sous les valeurs en direct
         dashboardColumn=new LinearLayout(this);dashboardColumn.setOrientation(LinearLayout.VERTICAL);dashboardColumn.setPadding(dp(4),dp(10),dp(4),dp(6));
         dashboardLights=new DashboardLights(this);dashboardLights.setListener(this::showLightHelp);
@@ -473,15 +479,104 @@ public final class UsbDiagnosticActivity extends Activity {
         note.setPadding(0,dp(18),0,0); faultPage.addView(note);
         functionPage = new LinearLayout(this); functionPage.setOrientation(LinearLayout.VERTICAL); functionPage.setPadding(0,dp(18),dp(12),dp(18));
         pages[2]=new ScrollView(this); pages[2].addView(functionPage); content.addView(pages[2],new LinearLayout.LayoutParams(-1,0,1));
+        if(phone)buildPhoneDrawer(top,menu,state,navigation,moduleScroll,content);
         showTab(0);
         renderMotorFaults();
         controls();
+    }
+    // ── Smartphone (07/12/2026) : les compteurs en grand, tout le reste dans un menu dépliant (☰). ──
+    // Le menu contient les boutons de la tablette eux-mêmes (barre du haut, onglets, calculateurs), simplement
+    // déplacés : un bouton ajouté, renommé, grisé ou masqué pour la tablette suit donc tout seul sur le smartphone.
+    private FrameLayout phoneDrawer;private ScrollView measurementScroll;private LinearLayout phoneDials;
+    private boolean phoneLayout(){return getResources().getConfiguration().smallestScreenWidthDp<600;}
+    private void buildPhoneDrawer(LinearLayout top,View menu,View state,LinearLayout navigation,HorizontalScrollView moduleScroll,LinearLayout content){
+        LinearLayout list=new LinearLayout(this){
+            private float downX,downY;private boolean moved;
+            @Override public boolean dispatchTouchEvent(MotionEvent e){
+                int action=e.getActionMasked();
+                if(action==MotionEvent.ACTION_DOWN){downX=e.getRawX();downY=e.getRawY();moved=false;}
+                else if(action==MotionEvent.ACTION_MOVE&&Math.hypot(e.getRawX()-downX,e.getRawY()-downY)>dp(12))moved=true;
+                else if(action==MotionEvent.ACTION_CANCEL)moved=true;
+                boolean handled=super.dispatchTouchEvent(e);
+                // Un appui (pas un défilement) sur un bouton du menu : l'action part, puis le menu se replie.
+                if(action==MotionEvent.ACTION_UP&&!moved)handler.post(UsbDiagnosticActivity.this::closePhoneDrawer);
+                return handled;
+            }
+        };
+        list.setOrientation(LinearLayout.VERTICAL);list.setPadding(dp(12),dp(10),dp(12),dp(18));
+        list.addView(text("PP406 "+BuildInfo.VERSION,15,MUTED));
+        list.addView(button("Menu PP406 · trajets, réglages…",v->showMainMenu()),new LinearLayout.LayoutParams(-1,dp(48)));
+        list.addView(phoneSection("Actions"));
+        List<View> actions=new ArrayList<>();
+        for(int i=0;i<top.getChildCount();i++){View c=top.getChildAt(i);if(c!=menu&&c!=state&&c!=coldSnowflake)actions.add(c);}
+        for(View c:actions){top.removeView(c);list.addView(c,new LinearLayout.LayoutParams(-1,dp(48)));}
+        list.addView(phoneSection("Fonctions"));
+        content.removeView(navigation);navigation.setOrientation(LinearLayout.VERTICAL);
+        for(int i=0;i<navigation.getChildCount();i++)navigation.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(-1,dp(46)));
+        list.addView(navigation,new LinearLayout.LayoutParams(-1,-2));
+        list.addView(phoneSection("Calculateurs"));
+        content.removeView(moduleScroll);moduleScroll.removeView(moduleRow);moduleRow.setOrientation(LinearLayout.VERTICAL);
+        list.addView(moduleRow,new LinearLayout.LayoutParams(-1,-2));
+        ScrollView panel=new ScrollView(this);panel.setBackgroundColor(BG);panel.setClickable(true);panel.addView(list);
+        phoneDrawer=new FrameLayout(this);phoneDrawer.setBackgroundColor(Color.argb(150,0,0,0));phoneDrawer.setVisibility(View.GONE);
+        phoneDrawer.setOnClickListener(v->closePhoneDrawer());
+        int width=Math.min(dp(340),getResources().getDisplayMetrics().widthPixels*3/4);
+        phoneDrawer.addView(panel,new FrameLayout.LayoutParams(width,-1,Gravity.LEFT));
+        ((FrameLayout)findViewById(android.R.id.content)).addView(phoneDrawer,new FrameLayout.LayoutParams(-1,-1));
+    }
+    private TextView phoneSection(String title){TextView t=text(title,13,LIME);t.setTypeface(MEDIUM);t.setPadding(dp(4),dp(14),0,dp(4));return t;}
+    private void togglePhoneDrawer(){if(phoneDrawer==null)return;if(phoneDrawer.getVisibility()==View.VISIBLE)closePhoneDrawer();else phoneDrawer.setVisibility(View.VISIBLE);}
+    private void closePhoneDrawer(){if(phoneDrawer!=null)phoneDrawer.setVisibility(View.GONE);}
+    /** Les deux compteurs remplissent l'écran ; les valeurs sont juste en dessous (faire défiler). */
+    private int phoneDialsHeight(){
+        int h=measurementScroll==null?0:measurementScroll.getHeight();
+        return h>dp(120)?h-dp(6):dp(Math.max(200,getResources().getConfiguration().screenHeightDp-70));
+    }
+    private void fitPhoneDials(){
+        if(phoneDials==null)return;int h=phoneDialsHeight();
+        if(phoneDials.getLayoutParams().height!=h){phoneDials.getLayoutParams().height=h;phoneDials.requestLayout();}
+    }
+    private void showPhoneMeasurements(boolean climate,String[] keys){
+        if(mixtureStrip.getParent() instanceof ViewGroup)((ViewGroup)mixtureStrip.getParent()).removeView(mixtureStrip);
+        phoneDials=null;
+        if(!climate&&needleMode){
+            LinearLayout dials=new LinearLayout(this);dials.setBackground(background(PANEL));phoneDials=dials;
+            LinearLayout.LayoutParams dialsLayout=new LinearLayout.LayoutParams(-1,phoneDialsHeight());dialsLayout.setMargins(0,dp(4),0,0);
+            measurementGrid.addView(dials,dialsLayout);
+            for(View dial:new View[]{rpmDial,speedDial}){
+                dial.setBackground(null);
+                FrameLayout frame=new FrameLayout(this);dials.addView(frame,new LinearLayout.LayoutParams(0,-1,1));frame.addView(dial,new FrameLayout.LayoutParams(-1,-1));
+                if(dial==rpmDial){
+                    LinearLayout chronoControls=new LinearLayout(this);chronoControls.setGravity(Gravity.CENTER_VERTICAL);
+                    ChronoIcon chronometer=new ChronoIcon(this);
+                    chronometer.setOnClickListener(v->showChronoMenu());chronoControls.addView(chronometer,new LinearLayout.LayoutParams(dp(40),dp(40)));
+                    chronoLapButton=button("Chrono",v->{if(chrono.mode()==DriveChrono.Mode.LAP&&chrono.state()==DriveChrono.State.RUNNING)finishChronoLap();else showChronoMenu();});chronoLapButton.setTextSize(12);
+                    chronoControls.addView(chronoLapButton,new LinearLayout.LayoutParams(dp(96),dp(40)));
+                    FrameLayout.LayoutParams controls=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);controls.leftMargin=dp(6);controls.topMargin=dp(4);frame.addView(chronoControls,controls);
+                    chronoLapButton.setVisibility(chrono.state()==DriveChrono.State.RUNNING||chrono.state()==DriveChrono.State.WAITING?View.VISIBLE:View.GONE);
+                }
+            }
+            keys=MeasurementPages.needleKeys();
+        }
+        int columns=3;
+        for(int i=0;i<keys.length;i+=columns){
+            LinearLayout row=new LinearLayout(this);measurementGrid.addView(row,new LinearLayout.LayoutParams(-1,dp(96)));
+            for(int j=i;j<Math.min(i+columns,keys.length);j++){
+                LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);cell.setMargins(0,dp(5),dp(5),0);row.addView(valueCards.get(keys[j]),cell);
+            }
+        }
+        if(!climate){
+            LinearLayout.LayoutParams mixtureLayout=new LinearLayout.LayoutParams(-1,dp(56));mixtureLayout.setMargins(0,dp(5),dp(5),0);
+            measurementGrid.addView(mixtureStrip,mixtureLayout);
+            LinearLayout.LayoutParams column=new LinearLayout.LayoutParams(-1,dp(340));column.setMargins(0,dp(5),dp(5),0);
+            measurementGrid.addView(dashboardColumn,column);
+        }
     }
     private void rebuildModuleButtons(){
         moduleRow.removeAllViews();moduleButtons.clear();
         vehicleHeading.setText("Diagnostic · "+(vehiclePlan.key.equals("auto")?"détection automatique":vehiclePlan.label));
         vehicleMode.setText("USB DIRECT\n"+(vehiclePlan.key.equals("auto")?"Profils 406 prioritaires":vehiclePlan.label));
-        for(VehicleReadPlans.Module m:vehiclePlan.modules){if(!scanEquipment.searches(m.id)||isLateralAirbag(m))continue;Button b=button(m.title,v->selectCalculator(m.id));b.setTextSize(13);moduleButtons.put(m.id,b);moduleRow.addView(b,new LinearLayout.LayoutParams(dp(158),dp(42)));}
+        for(VehicleReadPlans.Module m:vehiclePlan.modules){if(!scanEquipment.searches(m.id)||isLateralAirbag(m))continue;Button b=button(m.title,v->selectCalculator(m.id));b.setTextSize(13);moduleButtons.put(m.id,b);moduleRow.addView(b,phoneLayout()?new LinearLayout.LayoutParams(-1,dp(46)):new LinearLayout.LayoutParams(dp(158),dp(42)));}
     }
     private static boolean isLateralAirbag(VehicleReadPlans.Module m){
         return m!=null&&((m.id.equals("ecu_29")&&m.title.equals("Airbag latéral droit"))||(m.id.equals("ecu_30")&&m.title.equals("Airbag latéral gauche")));
@@ -1444,7 +1539,7 @@ public final class UsbDiagnosticActivity extends Activity {
         String module=FunctionCatalog.module(action);
         return hasReader(module)&&(!running||!activeModule.equals(module));
     }
-    @Override public void onBackPressed(){navigateBack();}
+    @Override public void onBackPressed(){if(phoneDrawer!=null&&phoneDrawer.getVisibility()==View.VISIBLE){closePhoneDrawer();return;}navigateBack();}
     private void navigateBack() {
         if(operationDialog!=null&&operationUi.open) {
             backAfterClose=true;
@@ -2021,6 +2116,7 @@ public final class UsbDiagnosticActivity extends Activity {
             valueGuides.get(signal[0]).setVisibility(compact?View.GONE:View.VISIBLE);
         }
         String[] keys=climate?new String[]{"outside_c","evaporator_c","climate_coolant_c","sunlight_raw","climate_speed_kmh","climate_battery_v"}:MeasurementPages.keys();
+        if(phoneLayout()){showPhoneMeasurements(climate,keys);return;}
         if(!climate&&needleMode){
             // Un seul bloc continu : compteur de régime, zone des témoins et du contrôle, compteur de vitesse.
             LinearLayout dials=new LinearLayout(this);dials.setBackground(background(PANEL));

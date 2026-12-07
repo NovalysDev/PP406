@@ -116,14 +116,17 @@ public final class StartupActivity extends Activity {
         int widthDp=Math.round(getResources().getDisplayMetrics().widthPixels/getResources().getDisplayMetrics().density);
         int heightDp=Math.round(getResources().getDisplayMetrics().heightPixels/getResources().getDisplayMetrics().density);
         boolean wide=widthDp>=730&&heightDp>=450;
-        scroll.setPadding(dp(20),dp(10),dp(20),dp(wide?96:120));
+        // Téléphone couché (07/12/2026 : « l'app reste figée sur l'image de la 406 ») : l'image prenait toute la hauteur et
+        // cachait l'attente de la Lexia et les boutons. Image à gauche, connexion à droite, bandeau du bas réduit.
+        boolean compact=!wide&&widthDp>heightDp,side=wide||compact;
+        scroll.setPadding(dp(20),dp(10),dp(20),dp(wide?96:compact?58:120));
         LinearLayout content=new LinearLayout(this);
-        content.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        content.setOrientation(side?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         scroll.addView(content,new ScrollView.LayoutParams(-1,-1));
         FrameLayout artworkFrame=new FrameLayout(this);
-        int artworkSize=wide?Math.min(540,heightDp-90):Math.min(400,widthDp-40);
-        LinearLayout.LayoutParams artworkParams=wide
+        int artworkSize=wide?Math.min(540,heightDp-90):compact?Math.max(160,heightDp-80):Math.min(400,widthDp-40);
+        LinearLayout.LayoutParams artworkParams=side
             ?new LinearLayout.LayoutParams(0,dp(artworkSize),1.15f)
             :new LinearLayout.LayoutParams(-1,dp(artworkSize));
         content.addView(artworkFrame,artworkParams);
@@ -135,19 +138,19 @@ public final class StartupActivity extends Activity {
         icon.setAlpha(0f);icon.setScaleX(.96f);icon.setScaleY(.96f);
         LinearLayout right=new LinearLayout(this);right.setOrientation(LinearLayout.VERTICAL);
         right.setGravity(Gravity.CENTER_VERTICAL);
-        if(wide)right.setPadding(dp(24),0,0,0);
-        content.addView(right,wide?new LinearLayout.LayoutParams(0,-2,1f):new LinearLayout.LayoutParams(-1,-2));
+        if(side)right.setPadding(dp(compact?14:24),0,0,0);
+        content.addView(right,side?new LinearLayout.LayoutParams(0,-2,1f):new LinearLayout.LayoutParams(-1,-2));
         LinearLayout copy=new LinearLayout(this);copy.setOrientation(LinearLayout.VERTICAL);
         right.addView(copy,new LinearLayout.LayoutParams(-1,-2));
         TextView eyebrow=label("406 COUPÉ  /  DIAGNOSTIC",wide?14:12,LIME,true);
-        copy.addView(eyebrow);TextView title=label("PP406",wide?56:42,WHITE,true);
+        copy.addView(eyebrow);TextView title=label("PP406",wide?56:compact?30:42,WHITE,true);
         copy.addView(title);
         TextView subtitle=label("Connexion à votre sonde Lexia",wide?18:15,MUTED,false);
         copy.addView(subtitle);
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(19),dp(18),dp(19),dp(18));
         panel.setBackground(surface(PANEL,Color.rgb(45,65,72),20));
-        LinearLayout.LayoutParams panelParams=new LinearLayout.LayoutParams(-1,-2);panelParams.topMargin=dp(20);
+        LinearLayout.LayoutParams panelParams=new LinearLayout.LayoutParams(-1,-2);panelParams.topMargin=dp(compact?8:20);
         right.addView(panel,panelParams);
         LinearLayout headline=new LinearLayout(this);headline.setOrientation(LinearLayout.HORIZONTAL);headline.setGravity(Gravity.CENTER_VERTICAL);
         panel.addView(headline,new LinearLayout.LayoutParams(-1,-2));
@@ -168,12 +171,12 @@ public final class StartupActivity extends Activity {
         version.setPadding(0,dp(12),0,0);panel.addView(version);
         Button update=new Button(this);update.setAllCaps(false);update.setText("Mises à jour · vérifier / installer");
         update.setOnClickListener(v->AppUpdates.show(this,()->probing||DiagnosticLease.held()||FaultMonitorService.active()));
-        panel.addView(update,new LinearLayout.LayoutParams(-1,dp(50)));
+        panel.addView(update,new LinearLayout.LayoutParams(-1,dp(compact?44:50)));
         Button offline=new Button(this);offline.setAllCaps(false);offline.setText("Entrer sans la valise · code");
         offline.setOnClickListener(v->askOfflineCode());
-        panel.addView(offline,new LinearLayout.LayoutParams(-1,dp(50)));
+        panel.addView(offline,new LinearLayout.LayoutParams(-1,dp(compact?44:50)));
         TextView foot=label("Contrôle de la sonde uniquement · aucune commande envoyée à la voiture",12,MUTED,false);
-        foot.setGravity(Gravity.CENTER);LinearLayout.LayoutParams footParams=new LinearLayout.LayoutParams(-1,-2);footParams.topMargin=dp(18);
+        foot.setGravity(Gravity.CENTER);LinearLayout.LayoutParams footParams=new LinearLayout.LayoutParams(-1,-2);footParams.topMargin=dp(compact?8:18);
         right.addView(foot,footParams);
         LinearLayout brandFooter=new LinearLayout(this);brandFooter.setOrientation(LinearLayout.VERTICAL);
         brandFooter.setGravity(Gravity.CENTER);brandFooter.setBackgroundColor(BG);
@@ -181,18 +184,18 @@ public final class StartupActivity extends Activity {
         View divider=new View(this);divider.setBackgroundColor(Color.rgb(73,93,98));
         LinearLayout.LayoutParams dividerParams=new LinearLayout.LayoutParams(dp(96),dp(1));
         dividerParams.bottomMargin=dp(8);brandFooter.addView(divider,dividerParams);
-        TextView credit=label("Une application conçue et développée par",wide?18:15,MUTED,false);
+        TextView credit=label("Une application conçue et développée par",wide?18:compact?11:15,MUTED,false);
         credit.setGravity(Gravity.CENTER);brandFooter.addView(credit,new LinearLayout.LayoutParams(-1,-2));
-        TextView brand=label("NOVALYS APPS",wide?30:24,WHITE,true);
+        TextView brand=label("NOVALYS APPS",wide?30:compact?17:24,WHITE,true);
         brand.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
         brand.setGravity(Gravity.CENTER);brand.setLetterSpacing(.10f);
         brand.setPadding(dp(12),dp(2),dp(12),0);brandFooter.addView(brand,new LinearLayout.LayoutParams(-1,-2));
-        root.addView(brandFooter,new FrameLayout.LayoutParams(-1,dp(wide?94:118),Gravity.BOTTOM));
+        root.addView(brandFooter,new FrameLayout.LayoutParams(-1,dp(wide?94:compact?52:118),Gravity.BOTTOM));
         ImageView brandLogo=new ImageView(this);
         brandLogo.setImageResource(R.drawable.novalys_apps_logo);
         brandLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         brandLogo.setContentDescription("Logo NOVALYS APPS");
-        FrameLayout.LayoutParams logoParams=new FrameLayout.LayoutParams(dp(wide?112:76),dp(wide?112:76),Gravity.BOTTOM|Gravity.RIGHT);
+        FrameLayout.LayoutParams logoParams=new FrameLayout.LayoutParams(dp(wide?112:compact?44:76),dp(wide?112:compact?44:76),Gravity.BOTTOM|Gravity.RIGHT);
         logoParams.rightMargin=dp(wide?12:6);logoParams.bottomMargin=dp(wide?4:20);
         root.addView(brandLogo,logoParams);
         setContentView(root);
