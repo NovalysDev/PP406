@@ -11,12 +11,17 @@ import java.util.*;
 /** Full-screen report within the active Activity: closing it never stops USB. */
 public final class FaultResultsPage extends Dialog {
     private static final int BG=Color.rgb(13,18,23),PANEL=Color.rgb(23,31,38),WHITE=Color.rgb(243,246,247),MUTED=Color.rgb(160,177,188),AMBER=Color.rgb(255,191,86);
+    /** Lance l'effacement existant du calculateur (mêmes contrôles et confirmation que l'onglet Défauts). */
+    public interface Eraser { void erase(String module); }
     private final List<FaultReport> reports;
+    private final Eraser eraser;
     private boolean detail;
-    public FaultResultsPage(Context context,Collection<FaultReport> reports) {
+    public FaultResultsPage(Context context,Collection<FaultReport> reports) {this(context,reports,null);}
+    public FaultResultsPage(Context context,Collection<FaultReport> reports,Eraser eraser) {
         super(context,android.R.style.Theme_Material_NoActionBar);
-        this.reports=new ArrayList<>(reports);setCanceledOnTouchOutside(false);renderList();
+        this.reports=new ArrayList<>(reports);this.eraser=eraser;setCanceledOnTouchOutside(false);renderList();
     }
+    static boolean fugitive(String description){String l=description==null?"":description.toLowerCase(Locale.FRANCE);return l.contains("fugiti")||l.contains("intermittent");}
     @Override public void show(){super.show();getWindow().setLayout(-1,-1);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_FULLSCREEN);}
     private int dp(int v){return Math.round(v*getContext().getResources().getDisplayMetrics().density);}
     private TextView label(String s,int size,int color){TextView t=new TextView(getContext());t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(8),0,dp(8));return t;}
@@ -58,6 +63,13 @@ public final class FaultResultsPage extends Dialog {
         for(String[] section:FaultExplanations.explain(r.module,entry.description).sections){
             boolean source=section[0].equals("Source");
             body.addView(label(section[0],21,WHITE));body.addView(label(section[1],source?15:18,source?MUTED:WHITE));
+        }
+        // Demande du 07/12/2026 : un bouton pour effacer quand le défaut est fugitif.
+        if(eraser!=null&&fugitive(entry.description)){
+            body.addView(label("Effacer",21,WHITE));
+            body.addView(label("Le calculateur efface tous ses défauts d’un coup, pas un seul. PP406 sauvegarde la liste avant, puis la relit. Voiture à l’arrêt, moteur coupé, contact mis, Lexia branché.",17,MUTED));
+            Button erase=button("Effacer les défauts de ce calculateur…",v->{dismiss();eraser.erase(r.module);});
+            body.addView(erase,new LinearLayout.LayoutParams(-1,dp(64)));
         }
     }
     @Override public void onBackPressed(){if(detail)renderList();else dismiss();}

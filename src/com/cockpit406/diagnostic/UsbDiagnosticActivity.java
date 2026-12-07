@@ -1094,8 +1094,26 @@ public final class UsbDiagnosticActivity extends Activity {
         faultResultsRequested=false;faultResultsReady=false;
         if(destroyed||!resumed||faultReports.isEmpty())return;
         if(faultResultsPage!=null&&faultResultsPage.isShowing())return;
-        faultResultsPage=new FaultResultsPage(this,faultReports.values());
+        faultResultsPage=new FaultResultsPage(this,faultReports.values(),this::eraseFromReport);
         faultResultsPage.setOnDismissListener(d->faultResultsPage=null);faultResultsPage.show();
+    }
+    /** Bouton « Effacer » de la fiche d'un défaut fugitif : même effacement, mêmes contrôles que l'onglet Défauts. */
+    private void eraseFromReport(String module){
+        if(destroyed||!resumed)return;
+        FunctionCatalog.Action action=null;
+        for(FunctionCatalog.Group g:FunctionCatalog.GROUPS)for(FunctionCatalog.Action a:g.actions)if(a.id.equals(module+"_clear"))action=a;
+        if(action==null){eraseRefused("PP406 ne sait pas encore effacer les défauts de ce calculateur.");return;}
+        if(module.equals("motor")){
+            if(!canErase()){eraseRefused("Il faut : Lexia branché, contact mis, voiture à l’arrêt (0 km/h), moteur coupé (0 tr/min) et une lecture des défauts moteur toute récente. Relire les défauts puis réessayer.");return;}
+            showTab(1);confirmErase();return;
+        }
+        if(!module.equals(activeModule)||otherSession==null||functionAvailability(action)!=FunctionCatalog.Availability.AVAILABLE){
+            eraseRefused("Branche le Lexia, ouvre ce calculateur et lis ses défauts, voiture à l’arrêt et moteur coupé, puis réessaie depuis le rapport.");return;
+        }
+        runFunction(action);
+    }
+    private void eraseRefused(String why){
+        new AlertDialog.Builder(this).setTitle("Effacement pas possible maintenant").setMessage(why).setPositiveButton("OK",null).show();
     }
     private void maybeShowFaultResults(){
         if(!faultResultsRequested||!faultResultsReady||globalRunning||!resumed||coreOperationBusy()||operationClosing())return;
