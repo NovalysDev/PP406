@@ -8,7 +8,7 @@ PP406 is primarily intended for the **406 Coupé**. Compatibility with other veh
 
 ## Download the Android application
 
-**[Download PP406 0.12.69 for Android (.apk)](https://github.com/NovalysDev/PP406/releases/download/v0.12.69/PP406-0.12.69.apk)** · [Release details](https://github.com/NovalysDev/PP406/releases/tag/v0.12.69)
+**[Download PP406 0.12.81 for Android (.apk)](https://github.com/NovalysDev/PP406/releases/download/v0.12.81/PP406-0.12.81.apk)** · [Release details](https://github.com/NovalysDev/PP406/releases/tag/v0.12.81)
 
 This is the official signed Android APK, containing the application's diagnostic communication data. It is not a Windows executable. It requires Android 7.0 or newer, USB host/OTG, and an Actia/Lexia interface running the required NOVALYS APP PP406 V5.0.0 firmware. This build requires root on the Samsung SM-T580. ECU and function support varies by vehicle and has not been validated on every configuration.
 
@@ -16,7 +16,7 @@ This is the official signed Android APK, containing the application's diagnostic
 
 ## About this release
 
-This repository contains the Java source code for version 0.12.69, Android resources and development tests. It does **not** include the signing key, private recordings, or Peugeot communication tables and catalogues extracted from PP2000. Some application features require those separately obtained data files; building this source alone does not produce the complete diagnostic application. Use the official Android APK above for the distributed build.
+This repository contains the Java source code for version 0.12.81, Android resources and development tests. It does **not** include the signing key, private recordings, or Peugeot communication tables and catalogues extracted from PP2000. Some application features require those separately obtained data files; building this source alone does not produce the complete diagnostic application. Use the official Android APK above for the distributed build.
 
 Siemens D9 BSI identification is experimental and has not yet been validated on a vehicle. Measurements, gauges and fault labels for the 2.2i, 2.0, V6 210 and HDi engines, the ABS pedal and relay states, and the 306 MP7.2 readings are taken from PP2000 data and have not yet been checked on those vehicles; only the V6 3.0 MP7.0 has been read on a car. Fuel economy, now computed from the ECU load on the V6 3.0 and from intake pressure, air temperature and engine speed on the other petrol engines, has not yet been checked while driving. Simulated tests or the presence of a menu do not establish that an operation works on a vehicle. Do not use a development build for write, coding or safety-related operations on a vehicle without appropriate validation.
 
