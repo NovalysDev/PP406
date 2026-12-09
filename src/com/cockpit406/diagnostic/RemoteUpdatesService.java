@@ -67,7 +67,7 @@ public final class RemoteUpdatesService extends Service {
             try{
                 int installed=getPackageManager().getPackageInfo(AppUpdates.PACKAGE,0).versionCode;
                 if(getSharedPreferences(PREF,0).getInt("pending_code",0)==installed){getSharedPreferences(PREF,0).edit().remove("pending_code").putString("last_installed",BuildInfo.VERSION).commit();}
-                AppUpdates.Release release=AppUpdates.check(AppUpdates.DEFAULT_SOURCE);
+                AppUpdates.Release release=AppUpdates.check(this);
                 if(release.code>installed&&!rootMode(this)){
                     if(getSharedPreferences(PREF,0).getInt("ready_code",0)!=release.code||!AppUpdates.apkFile(this).isFile()){
                         update("Téléchargement de PP406 "+release.version);
@@ -137,5 +137,8 @@ public final class RemoteUpdatesService extends Service {
             try{startActivity(target);}catch(RuntimeException ignored){}
         }
     }
+    /** Android 15 et plus : un service « dataSync » est limité à 6 h par jour. Sans cet arrêt, Android ferme PP406
+     *  (ForegroundServiceDidNotStopInTimeException relevée sur le smartphone le 07/12/2026). Reprise à l'ouverture de PP406. */
+    @Override public void onTimeout(int startId,int fgsType){stopped=true;getSharedPreferences(PREF,0).edit().putString("status","Ouvre PP406 pour reprendre les mises à jour automatiques").apply();stopSelf();}
     @Override public void onDestroy(){stopped=true;if(worker!=null&&!installing)worker.interrupt();stopForeground(true);super.onDestroy();}
 }

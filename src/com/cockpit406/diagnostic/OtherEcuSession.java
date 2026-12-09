@@ -82,6 +82,23 @@ public final class OtherEcuSession {
     private final LexiaKwp.Contract kwpContract;
     private boolean closed=true;
     public boolean mayTryAnotherProfile(){return usable&&closed;}
+    /** Faux seulement si la liaison USB elle-même a lâché (pas de réponse, ou réponse illisible). */
+    private boolean linkLost;
+    public boolean linkIntact(){return !linkLost;}
+    /** Tension lue par le Lexia sur la prise diagnostic (-1 tant qu'elle n'est pas lue). */
+    private double supplyVolts=-1;
+    private boolean climateSnapshot;
+    /** Contact coupé : la lecture de la clim est sautée avant toute initialisation (08/12/2026). */
+    public static final class NoIgnition extends IOException {NoIgnition(String text){super(text);}}
+    /**
+     * La clim n'a pas répondu mais le Lexia a renvoyé des réponses complètes (états 212/213 des 07 et 08/12/2026) :
+     * fermeture de la session clim sans tenir compte du résultat, pour que la lecture moteur continue.
+     */
+    public void finishQuietly(){
+        if(linkLost||!initialized||!commands.containsKey("finish"))return;
+        try{request("finish",false);}catch(IOException|RuntimeException ignored){}
+        initialized=false;closed=true;
+    }
     public OtherEcuSession(String module,Mp70Session.Transport transport,Listener listener,byte[] coupler,byte[] program) {
         this(module,transport,listener,coupler,program,OtherEcuSession::pause);
     }
@@ -146,10 +163,10 @@ public final class OtherEcuSession {
     private byte[] exchange(String name,byte[] request,boolean cold)throws IOException {
         byte[] response;
         try { response=transport.exchange(request); }
-        catch(IOException e) {usable=false;throw e;}
+        catch(IOException e) {usable=false;linkLost=true;throw e;}
         if(response.length<20 || response[10]!=request[0] || response[11]!=request[1] || (response[15]&255)!=0xaa
             || ((response[12]&255)|((response[13]&255)<<8))!=response.length-20) {
-            usable=false;throw new IOException("Réponse USB non reconnue : "+name);
+            usable=false;linkLost=true;throw new IOException("Réponse USB non reconnue : "+name);
         }
         byte[] data=Arrays.copyOfRange(response,20,response.length);int status=response[14]&255;
         boolean acceptedCold=cold&&name.equals("board_init")&&status==12&&data.length==0;
@@ -160,6 +177,7 @@ public final class OtherEcuSession {
         listener.record(name,request,response,status,data);
         if(acceptedCold)return data;
         if(status!=expected) {if(refusedInit){initialized=false;closed=true;}else if(!refusedSnapshot)usable=false;throw new IOException(name+" : état Lexia "+status);}
+        if(name.equals("supply_read")&&data.length==2)supplyVolts=(data[0]&255)+(data[1]&255)/100.0;
         if(name.equals("program")&&(data.length!=1||(data[0]&255)!=(commands.get("program").length-20)/45))throw new IOException("Table de communication refusée");
         if(name.equals("board_version")&&!FirmwareIdentity.matches(data))throw new IOException(FirmwareIdentity.ERROR);
         if(kwpContract!=null&&request[0]!=0)data=kwpContract.payload(data,request);
@@ -436,7 +454,12 @@ public final class OtherEcuSession {
     }
     private byte[] openReadSession()throws IOException {
             String[] startup={"serial","version","reference","board_init","board_version","board_init","board_version","supply_read","coupler","program"};
-            for(int i=0;i<startup.length;i++) {checkStop();request(startup[i],i==3);if(i==6)waiter.pause(1000);}
+            for(int i=0;i<startup.length;i++) {
+                checkStop();request(startup[i],i==3);if(i==6)waiter.pause(1000);
+                // Rien n'est encore initialisé : avec le contact coupé, inutile d'attendre 20 s le refus de la clim.
+                if(climateSnapshot&&startup[i].equals("supply_read")&&supplyVolts>=0&&supplyVolts<Mp70Session.IGNITION_MIN_VOLTS)
+                    throw new NoIgnition(String.format(java.util.Locale.FRANCE,"contact coupé (%.1f V sur la prise diagnostic)",supplyVolts));
+            }
             checkStop();
             initialized=true;closed=false;byte[] init=request("init",false);
             byte[] id;
@@ -483,12 +506,12 @@ public final class OtherEcuSession {
     /** Exact known Valeo profile, one parameter block, no faults, erase or actuator requests. */
     public void readClimateSnapshot(java.util.function.BooleanSupplier cancelled)throws IOException {
         if(!profile.module.equals("climate")||profile.discovery)throw new IllegalArgumentException("Climate snapshot only");
-        snapshotCancelled=cancelled;IOException failure=null;
+        snapshotCancelled=cancelled;IOException failure=null;climateSnapshot=true;
         try{
             openReadSession();checkStop();group("group1");checkStop();
         }catch(IOException e){failure=e;}
         finally{
-            ready=false;
+            ready=false;climateSnapshot=false;
             if(initialized&&usable)try{request("finish",false);closed=true;initialized=false;}
             catch(IOException e){usable=false;if(failure==null)failure=e;else failure.addSuppressed(e);}
             snapshotCancelled=null;

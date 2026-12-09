@@ -207,6 +207,15 @@ public final class StartupChecklist {
         return n == 0 ? "Contrôle · tout OK" : "Contrôle · " + n + (n == 1 ? " alerte" : " alertes");
     }
 
+    /**
+     * Position en lignes sous l'ordonnée y de la liste dessinée (StartupChecklistView) : la ligne i a sa ligne de base à
+     * pad + row × (i + 2,15) et occupe la bande [base − 0,85 row ; base + 0,15 row[ ; la partie entière donne la ligne,
+     * la partie décimale la place dedans (0 = haut, 1 = bas).
+     */
+    public static float linePosition(float y, float pad, float row) {
+        return (y - pad) / row - 1.3f;
+    }
+
     public static String word(Status status) {
         switch (status) {
             case OK: return "OK";

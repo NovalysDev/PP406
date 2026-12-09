@@ -23,6 +23,10 @@ public final class VehicleEcuMemory {
     public static List<String> prioritize(List<String> candidates,String remembered){
         List<String> ordered=new ArrayList<>(candidates);if(remembered!=null&&ordered.remove(remembered))ordered.add(0,remembered);return ordered;
     }
+    /** Identification brute déjà relevée pour ce module sur ce VIN, sinon null. */
+    public static String identity(JSONObject car,String module){JSONObject modules=car.optJSONObject("modules"),ecu=modules==null?null:modules.optJSONObject(module);return ecu==null?null:ecu.optString("identity",null);}
+    /** Date (secondes) du dernier relevé de ce module, 0 si inconnue. */
+    public static long observedAt(JSONObject car,String module){JSONObject modules=car.optJSONObject("modules"),ecu=modules==null?null:modules.optJSONObject(module);return ecu==null?0:ecu.optLong("observedAt",0);}
     public static String profile(JSONObject car,String module){JSONObject modules=car.optJSONObject("modules"),ecu=modules==null?null:modules.optJSONObject(module);return ecu==null?null:ecu.optString("profile",null);}
     public static String description(JSONObject car){
         JSONObject modules=car.optJSONObject("modules");if(modules==null||modules.length()==0)return "Aucun calculateur mémorisé pour ce VIN. Faire un premier scan.";

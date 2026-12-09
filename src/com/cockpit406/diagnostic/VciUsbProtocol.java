@@ -9,7 +9,7 @@ import java.util.List;
 /** ACTIA F008 framing, reconstructed from USB traces and the installed driver.
  * No Android dependency: the same implementation is exercised against USB traces.
  */
-public final class VciUsbProtocol {
+public final class VciUsbProtocol implements LexiaChannel {
     public interface Link {
         void write(byte[] data, int timeoutMs) throws IOException;
         int read(byte[] buffer, int timeoutMs) throws IOException;
@@ -30,6 +30,14 @@ public final class VciUsbProtocol {
     private final Busy busy;
     private final Clock clock;
     private boolean recoveryRequired;
+    /** Relances « LEXIA occupée » de la dernière requête (mode débogage de la latence, 08/12/2026). */
+    private volatile int busyPolls;
+    public int lastBusyPolls() { return busyPolls; }
+    public long lastGatewayUsbNanos() { return -1; }
+    /** Délai accordé à une requête : 180 s pour une initialisation (2e octet du corps à 1), sinon deadlineMs. */
+    public static long limitFor(byte[] body, int deadlineMs) {
+        return body.length>=20&&body[0]!=0&&body[1]==1?INIT_DEADLINE_MS:deadlineMs;
+    }
     private final byte[] input = new byte[256];
     private int position, available;
     public VciUsbProtocol(Link link) { this(link,10000); }
@@ -93,7 +101,8 @@ public final class VciUsbProtocol {
     private byte[] transaction(byte[] body)throws IOException {
         if (position != available) throw new IOException("Données USB résiduelles");
         long started=clock.millis(),lastProgress=-1000;
-        long limit=body.length>=20&&body[0]!=0&&body[1]==1?INIT_DEADLINE_MS:deadlineMs;
+        busyPolls=0;
+        long limit=limitFor(body,deadlineMs);
         long deadline=started+limit;
         for (byte[] frame : outgoing(body)) {
             write(frame, deadline);
@@ -112,6 +121,7 @@ public final class VciUsbProtocol {
                 // A presentation failure cannot abandon an accepted request.
                 try{busy.update(elapsed,limit);}catch(RuntimeException ignored){}
             }
+            busyPolls++;
             clock.pause(20);
         }
         write(frame(0x43, 0xC0, new byte[0]), deadline);

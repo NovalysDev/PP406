@@ -39,11 +39,14 @@ import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Collections;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.LinkedHashSet;
 
 /** Real USB readings only. Recorded replay is a separate, explicitly labelled screen. */
 public final class UsbDiagnosticActivity extends Activity {
@@ -163,6 +166,15 @@ public final class UsbDiagnosticActivity extends Activity {
     private SnowflakeView coldSnowflake;
     private final StartupChecklist startupChecklist=new StartupChecklist();
     private StartupChecklistView checklistView;
+    /** Mode débogage de la latence (08/12/2026) : mesures toujours prises, affichées seulement quand le mode est allumé. */
+    private final LatencyMonitor latency=new LatencyMonitor();
+    private volatile boolean latencyDebug;
+    private TextView latencyText;
+    private long latencyShownAt;
+    private volatile long latencyLoggedAt;
+    /** Passerelle Bluetooth PP406-LEXIA (08/12/2026) : remplace le câble quand la LEXIA n'est pas branchée en USB. */
+    private BleLexiaGateway gateway;
+    private boolean gatewayWasReady,gatewayWasDisplay;
     private DashboardLights dashboardLights;
     private LinearLayout dashboardColumn;
     private final FuelEconomy fuelEconomy=new FuelEconomy();
@@ -191,6 +203,17 @@ public final class UsbDiagnosticActivity extends Activity {
     private JSONObject rememberedEcus=new JSONObject();
     private boolean monitorStartQueued,monitoringShown;
     private boolean clubLoading, garageIntentUnresolved;
+    /** Voiture du garage confirmée pour cet écran (choix à la connexion ou lien du Club). */
+    private boolean garageConfirmed;
+    private AlertDialog garageChoiceDialog;
+    /** Voiture du garage choisie sans VIN : le VIN saisi ensuite lui reste associé. */
+    private boolean garageCarAwaitingVin;
+    /** Vérification de la voiture branchée : écarts avec la voiture choisie, identifications en attente de confirmation. */
+    private final Map<String,String> identityMismatches=new LinkedHashMap<>();
+    private final Map<String,String[]> pendingIdentities=new LinkedHashMap<>();
+    private final Set<String> identityMatches=new LinkedHashSet<>(),identityFirst=new LinkedHashSet<>();
+    private String identityConfirmedVin="";
+    private AlertDialog identityMismatchDialog;
     private String requestedClubCarId;
 
     private final Map<String,Double> highAlerts=new LinkedHashMap<>();
@@ -242,7 +265,7 @@ public final class UsbDiagnosticActivity extends Activity {
     private final String[] rawGroups = new String[4];
     private String faultText = "Aucune lecture des défauts effectuée.";
     private final Runnable ticker = new Runnable() {
-        @Override public void run() { renderValues(); refreshChrono(); refreshOperation(); maybeShowFaultResults(); continueModuleSwitch(); if (!destroyed) handler.postDelayed(this, 100); }
+        @Override public void run() { renderValues(); refreshLatency(); refreshChrono(); refreshOperation(); maybeShowFaultResults(); continueModuleSwitch(); if (!destroyed) handler.postDelayed(this, 100); }
     };
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -306,6 +329,9 @@ public final class UsbDiagnosticActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(receiver, filter);
         handler.post(ticker);
+        gateway=BleLexiaGateway.get(this);gatewayWasReady=gateway.lexiaReady();gatewayWasDisplay=gateway.displayOnly();gateway.setListener(()->ui(this::gatewayChanged));
+        gateway.setMirrorListener(frame->ui(()->applyMirror(frame)));
+        SupportLogs.note(this,"diagnostic_open","écran "+(phoneLayout()?"smartphone":"tablette"));
         acceptGarageIntent(getIntent());refreshClub(()->{if(initialAutoPending&&resumed){initialAutoPending=false;autoConnectVisible();}});
         RemoteUpdatesService.startIfEnabled(this);
         if(!DiagnosticBackups.asked(this))handler.postDelayed(()->{if(!destroyed&&!DiagnosticBackups.asked(this))promptDiagnosticConsent();},900);
@@ -320,7 +346,7 @@ public final class UsbDiagnosticActivity extends Activity {
         if(running||DiagnosticLease.held()){setStatus("Arrête la lecture avant de changer de voiture du garage",AMBER);return;}
         acceptGarageIntent(intent);refreshClub(null);
     }
-    @Override protected void onResume() { super.onResume(); resumed = true;RemoteUpdatesService.visible=true;linkResetRequired=getSharedPreferences("lexia_link",MODE_PRIVATE).getBoolean("resetRequired",false); refreshDevice();handler.post(this::continueUsbPermission);if(initialAutoPending&&!clubLoading)handler.post(()->{if(initialAutoPending&&resumed){initialAutoPending=false;autoConnectVisible();}});if(gpsSpeed!=null&&getSharedPreferences("measurement_display",MODE_PRIVATE).getBoolean("gps_comparison",false))gpsSpeed.start(); }
+    @Override protected void onResume() { super.onResume(); resumed = true;if(gateway!=null)gateway.screenShown();RemoteUpdatesService.visible=true;linkResetRequired=getSharedPreferences("lexia_link",MODE_PRIVATE).getBoolean("resetRequired",false); refreshDevice();handler.post(this::continueUsbPermission);if(initialAutoPending&&!clubLoading)handler.post(()->{if(initialAutoPending&&resumed){initialAutoPending=false;autoConnectVisible();}});if(gpsSpeed!=null&&getSharedPreferences("measurement_display",MODE_PRIVATE).getBoolean("gps_comparison",false))gpsSpeed.start(); }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request==VEHICLE_CHOICE) {
@@ -334,6 +360,7 @@ public final class UsbDiagnosticActivity extends Activity {
     }
     @Override protected void onPause() {
         resumed = false;saveFuelEconomy();
+        if(gateway!=null)gateway.screenHidden();
         chrono.cancel();
         if(gpsSpeed!=null)gpsSpeed.stop();
         RemoteUpdatesService.visible=false;
@@ -353,6 +380,7 @@ public final class UsbDiagnosticActivity extends Activity {
         if(alertSounds!=null){alertSounds.release();alertSounds=null;coldSoundReady=false;}
         for(android.animation.ValueAnimator animation:colorAnimations.values())animation.cancel();
         stopFuelAnimation();
+        if(gateway!=null){gateway.setListener(null);gateway.setMirrorListener(null);}
         unregisterReceiver(receiver); super.onDestroy();
     }
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -391,6 +419,13 @@ public final class UsbDiagnosticActivity extends Activity {
         ((FrameLayout)findViewById(android.R.id.content)).addView(coldOverlay,new FrameLayout.LayoutParams(-1,-1));
         batteryOverlay=new BatteryOverlay(this);
         ((FrameLayout)findViewById(android.R.id.content)).addView(batteryOverlay,new FrameLayout.LayoutParams(-1,-1));
+        // Débogage latence : petit cadre en haut au centre, par-dessus les compteurs, seulement quand le mode est allumé.
+        latencyDebug=getSharedPreferences("debug",MODE_PRIVATE).getBoolean("latency",false);
+        latencyText=text("",12,LIME);latencyText.setTypeface(Typeface.MONOSPACE);latencyText.setBackgroundColor(Color.argb(215,0,0,0));
+        latencyText.setPadding(dp(8),dp(6),dp(8),dp(6));latencyText.setClickable(true);latencyText.setOnClickListener(v->showLatencyDebug());
+        latencyText.setVisibility(latencyDebug?View.VISIBLE:View.GONE);
+        FrameLayout.LayoutParams latencyLayout=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);latencyLayout.topMargin=dp(58);
+        ((FrameLayout)findViewById(android.R.id.content)).addView(latencyText,latencyLayout);
         initAlertSound();
         boolean compactTop=getResources().getConfiguration().screenWidthDp<1000;
         final boolean phone=phoneLayout();
@@ -443,7 +478,9 @@ public final class UsbDiagnosticActivity extends Activity {
         dashboardLights=new DashboardLights(this);dashboardLights.setListener(this::showLightHelp);
         dashboardColumn.addView(dashboardLights,new LinearLayout.LayoutParams(-1,dp(52)));
         startupChecklist.search(SystemClock.elapsedRealtime());
-        checklistView=new StartupChecklistView(this,startupChecklist);checklistView.setOnClickListener(v->showStartupChecklist());
+        checklistView=new StartupChecklistView(this,startupChecklist);
+        // 08/12/2026 : toucher une ligne en défaut (« Batterie · fugitif ») ouvre CE défaut avec « Effacer… » ; ailleurs, la liste.
+        checklistView.setOnClickListener(v->{StartupChecklist.Item touched=checklistView.touchedFaultItem();if(touched!=null)showChecklistFault(touched);else showStartupChecklist();});
         LinearLayout.LayoutParams checklistLayout=new LinearLayout.LayoutParams(-1,0,1);checklistLayout.topMargin=dp(6);
         dashboardColumn.addView(checklistView,checklistLayout);
         LinearLayout fuelBox=new LinearLayout(this);fuelBox.setOrientation(LinearLayout.VERTICAL);fuelBox.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -531,6 +568,53 @@ public final class UsbDiagnosticActivity extends Activity {
     private TextView phoneSection(String title){TextView t=text(title,13,LIME);t.setTypeface(MEDIUM);t.setPadding(dp(4),dp(14),0,dp(4));return t;}
     private void togglePhoneDrawer(){if(phoneDrawer==null)return;if(phoneDrawer.getVisibility()==View.VISIBLE)closePhoneDrawer();else phoneDrawer.setVisibility(View.VISIBLE);}
     private void closePhoneDrawer(){if(phoneDrawer!=null)phoneDrawer.setVisibility(View.GONE);}
+    // ── Verrou tactile pendant la lecture des valeurs (08/12/2026) ──
+    // Le levier de vitesse frôle l'écran et ouvrait des fiches. Pendant une lecture en direct sur l'onglet des valeurs,
+    // un toucher n'agit plus : il affiche l'explication en haut à droite. Deux touchers rapides au même endroit
+    // déverrouillent ; l'écran se reverrouille tout seul après 15 s sans toucher. Un appui long, un glissement ou
+    // plusieurs doigts (le levier) ne comptent jamais comme un toucher.
+    private static final long TOUCH_RELOCK_MS=15000,DOUBLE_TAP_GAP_MS=500,SHORT_TAP_MS=350,MIN_TAP_GAP_MS=40;
+    private TextView touchLockHint;
+    private boolean touchUnlocked,gestureBlocked,gestureMoved,secondTapCandidate;
+    private long lastUnlockedTouch,touchDownAt,firstTapUpAt;
+    private float touchDownX,touchDownY,firstTapX,firstTapY;
+    private final Runnable hideTouchLockHint=()->{if(touchLockHint!=null)touchLockHint.setVisibility(View.GONE);};
+    private boolean touchLockWanted(){
+        return (running&&!globalRunning&&!outsidePolling||mirrorLive())&&selectedTab==0&&(phoneDrawer==null||phoneDrawer.getVisibility()!=View.VISIBLE);
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent e){
+        int action=e.getActionMasked();long now=SystemClock.uptimeMillis();
+        if(action==MotionEvent.ACTION_DOWN){
+            if(touchUnlocked&&now-lastUnlockedTouch>TOUCH_RELOCK_MS)touchUnlocked=false;
+            gestureBlocked=touchLockWanted()&&!touchUnlocked;
+            touchDownAt=now;touchDownX=e.getX();touchDownY=e.getY();gestureMoved=false;
+            long gap=now-firstTapUpAt;
+            secondTapCandidate=firstTapUpAt>0&&gap>=MIN_TAP_GAP_MS&&gap<=DOUBLE_TAP_GAP_MS&&Math.hypot(touchDownX-firstTapX,touchDownY-firstTapY)<dp(80);
+        }
+        if(!gestureBlocked){if(touchUnlocked)lastUnlockedTouch=now;return super.dispatchTouchEvent(e);}
+        // Écran verrouillé : rien n'arrive aux boutons ni aux compteurs pendant tout ce geste.
+        if(action==MotionEvent.ACTION_POINTER_DOWN||action==MotionEvent.ACTION_CANCEL)gestureMoved=true;
+        else if(action==MotionEvent.ACTION_MOVE&&Math.hypot(e.getX()-touchDownX,e.getY()-touchDownY)>dp(16))gestureMoved=true;
+        else if(action==MotionEvent.ACTION_UP){
+            boolean tap=!gestureMoved&&now-touchDownAt<=SHORT_TAP_MS;
+            if(tap&&secondTapCandidate){firstTapUpAt=0;touchUnlocked=true;lastUnlockedTouch=now;showTouchLockHint(true);}
+            else{firstTapUpAt=tap?now:0;firstTapX=touchDownX;firstTapY=touchDownY;showTouchLockHint(false);}
+        }
+        return true;
+    }
+    private void showTouchLockHint(boolean unlocked){
+        if(touchLockHint==null){
+            touchLockHint=text("",16,WHITE);touchLockHint.setTypeface(MEDIUM);touchLockHint.setPadding(dp(16),dp(10),dp(16),dp(10));
+            FrameLayout.LayoutParams place=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT);place.topMargin=dp(8);place.rightMargin=dp(8);
+            ((FrameLayout)findViewById(android.R.id.content)).addView(touchLockHint,place);
+        }
+        GradientDrawable box=background(Color.argb(235,16,22,27));box.setStroke(dp(2),unlocked?LIME:AMBER);touchLockHint.setBackground(box);
+        touchLockHint.setTextColor(unlocked?LIME:WHITE);
+        touchLockHint.setText(unlocked?"🔓 Écran déverrouillé\nIl se reverrouille après 15 s sans toucher."
+            :"🔒 Écran verrouillé pendant la lecture\nTouche 2 fois rapidement pour déverrouiller.");
+        touchLockHint.setVisibility(View.VISIBLE);touchLockHint.bringToFront();
+        handler.removeCallbacks(hideTouchLockHint);handler.postDelayed(hideTouchLockHint,unlocked?2500:4000);
+    }
     /** Les deux compteurs remplissent l'écran ; les valeurs sont juste en dessous (faire défiler). */
     private int phoneDialsHeight(){
         int h=measurementScroll==null?0:measurementScroll.getHeight();
@@ -596,6 +680,7 @@ public final class UsbDiagnosticActivity extends Activity {
         }
     }
     private void clearScanReadings(){
+        identityMismatches.clear();pendingIdentities.clear();identityMatches.clear();identityFirst.clear();
         faultReports.clear();persistFaultReports();faultResultsRequested=false;faultResultsReady=false;
         identifiedProfiles.clear();otherIdentities.clear();otherValues.clear();otherFaults.clear();otherTimes.clear();otherWallTimes.clear();readIssues.clear();otherOperations.clear();genericIdentities.clear();confirmedMp72.clear();genericMeasurements.clear();otherMotorEcu=false;startupChecklist.reset();values.clear();ages.clear();climateMeasurements.clear();climateAges.clear();received=0;motorSampleWallTime=0;
         measurementRevision++;climateSampleWallTime=0;formattedValues.clear();java.util.Arrays.fill(rawGroups,null);raw.setText("Aucune réponse reçue dans ce scan.");globalResults=null;globalSummary.setText("Recherche des calculateurs · "+vehiclePlan.label);
@@ -980,6 +1065,14 @@ public final class UsbDiagnosticActivity extends Activity {
     }
     /** Only identification and read-only data; never launch a test or an erase. */
     private void autoConnectVisible(){
+        // Raisons d'une lecture qui ne démarre pas (smartphone, 08/12/2026) : envoyées avec le journal de l'app.
+        UsbDevice seen=null;try{seen=findDevice();}catch(IOException ignored){}
+        SupportLogs.note(this,"auto_connect","module="+selectedModule+" onglet="+selectedTab+" usb="+(seen!=null)+" usbAutorise="+(seen!=null&&manager.hasPermission(seen))
+            +" passerelle="+gatewayReady()+" lecteur="+hasReader(selectedModule)+" vehicule="+vehicleContextReady()+" vinValide="+VehicleEcuMemory.validVin(vehicleVin)
+            +" fenetreOp="+operationUi.open+" global="+globalRunning+" autorisationEnCours="+permissionPending+" surveillanceAttente="+monitorStartQueued
+            +" visible="+resumed+" retourDemarrage="+returnToStartupAfterClose+" surveillance="+FaultMonitorService.active()+" opEnCours="+operationPending
+            +" occupe="+coreOperationBusy()+" liaisonARelancer="+linkResetRequired+" cycleContact="+contactCycleRequired+" garage="+garageIntentUnresolved
+            +" lectureEnCours="+running+" bail="+DiagnosticLease.held());
         if(operationUi.open||globalRunning||permissionPending||monitorStartQueued||!resumed||destroyed||returnToStartupAfterClose)return;
         if(FaultMonitorService.active()||operationPending||coreOperationBusy())return;
         final String module=selectedModule;
@@ -987,7 +1080,9 @@ public final class UsbDiagnosticActivity extends Activity {
         if(linkResetRequired||contactCycleRequired){
             setStatus(linkResetRequired?"Liaison Lexia interrompue · touche Lire, ou débranche et rebranche le Lexia, pour tout relancer":"Coupe puis remets le contact avant la lecture",AMBER);return;
         }
-        try{if(findDevice()==null)return;}catch(IOException e){return;}
+        try{if(findDevice()==null&&!gatewayReady())return;}catch(IOException e){return;}
+        // LEXIA détectée : la voiture branchée est choisie dans le garage du Club (VIN et OPR repris).
+        if(!garageConfirmed&&offerGarageChoice(this::autoConnectVisible))return;
         if(!vehicleContextReady()){
             setStatus("Renseigne le VIN et le type de véhicule avant la lecture",AMBER);
             requestVehicleContext(this::autoConnectVisible);return;
@@ -1038,7 +1133,7 @@ public final class UsbDiagnosticActivity extends Activity {
         return stamp!=null&&rpmStamp!=null&&stamp>=motorSessionStart&&rpmStamp>=motorSessionStart&&SystemClock.elapsedRealtime()-rpmStamp<3000&&SystemClock.elapsedRealtime()-stamp<3000
             && Double.valueOf(0).equals(values.get("rpm")) && Double.valueOf(0).equals(values.get("speed_kmh"));
     }
-    private void setStatus(String message,int color) { updateText(status,message);if(status.getCurrentTextColor()!=color)status.setTextColor(color); }
+    private void setStatus(String message,int color) { SupportLogs.note(this,"status",message);updateText(status,message);if(status.getCurrentTextColor()!=color)status.setTextColor(color); }
     private boolean coreOperationBusy() {
         Mp70Session motor=session;OtherEcuSession other=otherSession;
         return motor!=null&&motor.isOperationPending()||other!=null&&other.isFaultReadPending();
@@ -1270,7 +1365,9 @@ public final class UsbDiagnosticActivity extends Activity {
         }
         try {
             UsbDevice device = findDevice();
-            deviceInfo.setText(device == null ? "Branche le Lexia à la tablette avec l’adaptateur OTG. Voiture garée, contact mis."
+            deviceInfo.setText(device == null ? (gateway!=null&&gateway.displayOnly()?"Passerelle Bluetooth "+gateway.name()+" · affichage seulement : l’autre appareil, connecté en premier, commande la LEXIA."
+                :gatewayReady()?"LEXIA prête sur la passerelle Bluetooth "+gateway.name()+" · le câble USB reste prioritaire s’il est branché."
+                    :"Branche le Lexia à la tablette avec l’adaptateur OTG, ou sur la passerelle Bluetooth. Voiture garée, contact mis.")
                 : "Lexia détecté · 103A:F008 · autorisation USB " + (manager.hasPermission(device)?"accordée":"à demander") + "\nLa détection seule ne confirme pas la communication avec le calculateur.");
         } catch(IOException e) { deviceInfo.setText(e.getMessage()); }
     }
@@ -1305,8 +1402,14 @@ public final class UsbDiagnosticActivity extends Activity {
     private void maybeAskFuelAfterConnect(){
         if(!fuelPromptAfterConnect||fuelDialogOpen||!resumed||destroyed||!running||stopRequested||!"motor".equals(activeModule)||recognizedReference==null)return;
         fuelPromptAfterConnect=false;fuelDialogOpen=true;
-        new AlertDialog.Builder(this).setTitle("Carburant pour les comparatifs")
-            .setMessage("Le moteur est connecté et les compteurs fonctionnent. Choisis le carburant pour enregistrer les prochains relevés, ou passe cette étape.")
+        // Android n'affiche pas la liste quand la fenêtre a aussi un message (setMessage + setItems) : les carburants
+        // avaient disparu (08/12/2026). L'explication passe donc dans le titre, la liste reste visible.
+        AlertDialog.Builder fuelDialog=new AlertDialog.Builder(this);
+        LinearLayout head=new LinearLayout(fuelDialog.getContext());head.setOrientation(LinearLayout.VERTICAL);head.setPadding(dp(24),dp(20),dp(24),dp(6));
+        TextView headTitle=new TextView(fuelDialog.getContext());headTitle.setText("Carburant pour les comparatifs");headTitle.setTextSize(20);headTitle.setTypeface(null,android.graphics.Typeface.BOLD);head.addView(headTitle);
+        TextView headText=new TextView(fuelDialog.getContext());headText.setText("Le moteur est connecté et les compteurs fonctionnent. Choisis le carburant pour enregistrer les prochains relevés, ou passe cette étape.");
+        headText.setTextSize(15);headText.setPadding(0,dp(8),0,0);head.addView(headText);
+        fuelDialog.setCustomTitle(head)
             .setItems(FuelRecording.FUELS,(d,index)->{
                 selectedFuel=FuelRecording.FUELS[index];
                 if(!running||stopRequested||!"motor".equals(activeModule)||liveRecording!=null||recognizedReference==null)return;
@@ -1360,9 +1463,88 @@ public final class UsbDiagnosticActivity extends Activity {
     }
     private void rememberEcu(String module,String profile,String identity){
         if(identity!=null&&!identity.isEmpty())identifiedProfiles.put(module,profile);
+        String ecart=identityMismatch(module,profile,identity);
+        if(ecart!=null){
+            // La mémoire de ce VIN n'est pas écrasée par les calculateurs d'une autre voiture :
+            // elle ne change qu'après « C'est bien elle ».
+            identityMismatches.put(module,ecart);pendingIdentities.put(module,new String[]{profile,identity});
+            SupportLogs.note(this,"vehicle_check","écart · "+module+" · "+ecart);
+            if(!globalRunning)showIdentityMismatch();
+            return;
+        }
         VehicleEcuMemory.remember(this,diagnosticVin,vehiclePlan.key,module,profile,identity,MonitorReadSession.supported(profile));
         rememberedEcus=VehicleEcuMemory.load(this,vehicleVin);
     }
+    /**
+     * Compare un calculateur identifié à la voiture choisie : le code moteur de son VIN et les identifications déjà
+     * relevées sur ce VIN. Les calculateurs de la 406 ne donnent ni VIN ni OPR : ce sont ces empreintes qui permettent
+     * de reconnaître la voiture. Renvoie l'écart en clair, ou null si rien ne contredit le choix.
+     */
+    private String identityMismatch(String module,String profile,String identity){
+        if(identity==null||identity.isEmpty()||!VehicleEcuMemory.validVin(diagnosticVin))return null;
+        if(diagnosticVin.equals(identityConfirmedVin))return null;
+        if("motor".equals(module)){
+            VehicleReadPlans.Module m=vehiclePlan.module(module);
+            if(m!=null&&EngineCodeOrder.contradicts(module,profile,m.candidates,diagnosticVin,vehiclePlans::title))
+                return "le calculateur moteur trouvé ("+vehiclePlans.title(profile)+") n'est pas celui du moteur "
+                    +EngineCodeOrder.code(diagnosticVin)+" indiqué par le VIN de cette voiture";
+        }
+        JSONObject prior=VehicleEcuMemory.load(this,diagnosticVin);
+        String knownIdentity=VehicleEcuMemory.identity(prior,module),knownProfile=VehicleEcuMemory.profile(prior,module);
+        // Une identification n'est comparable qu'à celle relevée par le même lecteur.
+        if(knownIdentity==null||knownIdentity.isEmpty()||!profile.equals(knownProfile)){identityFirst.add(module);return null;}
+        if(!knownIdentity.equals(identity))return "son identification diffère de celle relevée sur cette voiture le "
+            +new SimpleDateFormat("dd/MM/yyyy",Locale.FRANCE).format(new Date(VehicleEcuMemory.observedAt(prior,module)*1000L));
+        identityMatches.add(module);
+        return null;
+    }
+    private String moduleTitle(String module){VehicleReadPlans.Module m=vehiclePlan.module(module);return m==null?module:m.title;}
+    private void showIdentityMismatch(){
+        if(identityMismatches.isEmpty()||identityMismatchDialog!=null||destroyed||!resumed)return;
+        String vin=diagnosticVin.length()==17?" · VIN …"+diagnosticVin.substring(11):"";
+        StringBuilder text=new StringBuilder("La voiture branchée ne correspond pas à la voiture choisie :\n").append(garageLabel()).append(vin).append("\n\n");
+        for(Map.Entry<String,String> e:identityMismatches.entrySet())text.append("• ").append(moduleTitle(e.getKey())).append(" : ").append(e.getValue()).append(".\n");
+        text.append("\nSi tu t'es trompé de voiture, choisis la bonne : rien de ce branchement ne sera rangé sous ce Coupé.\n")
+            .append("Si un calculateur a été remplacé ou reprogrammé, confirme que c'est bien elle.");
+        identityMismatchDialog=new AlertDialog.Builder(this).setTitle("Est-ce bien la bonne voiture ?").setMessage(text.toString()).setCancelable(false)
+            .setNegativeButton("Choisir une autre voiture",(d,w)->changeVehicleAfterMismatch())
+            .setPositiveButton("C'est bien elle",(d,w)->confirmVehicleAfterMismatch()).create();
+        identityMismatchDialog.setOnDismissListener(d->identityMismatchDialog=null);
+        identityMismatchDialog.show();
+    }
+    private void confirmVehicleAfterMismatch(){
+        identityConfirmedVin=diagnosticVin;
+        for(Map.Entry<String,String[]> e:pendingIdentities.entrySet()){String[] p=e.getValue();
+            VehicleEcuMemory.remember(this,diagnosticVin,vehiclePlan.key,e.getKey(),p[0],p[1],MonitorReadSession.supported(p[0]));}
+        rememberedEcus=VehicleEcuMemory.load(this,vehicleVin);
+        identityMismatches.clear();pendingIdentities.clear();
+        SupportLogs.note(this,"vehicle_check","écart confirmé : c'est bien la voiture choisie");
+        setStatus("Voiture confirmée · "+garageLabel()+" · nouveaux calculateurs retenus",LIME);
+    }
+    private void changeVehicleAfterMismatch(){
+        identityMismatches.clear();pendingIdentities.clear();identityMatches.clear();identityFirst.clear();
+        garageConfirmed=false;
+        SupportLogs.note(this,"vehicle_check","autre voiture demandée après un écart");
+        if(running)requestStop();
+        setStatus("Arrêt de la lecture · choisis la voiture branchée",AMBER);
+        reofferGarageAfterStop(0);
+    }
+    /** Repropose le garage dès que la session précédente a rendu la LEXIA. */
+    private void reofferGarageAfterStop(int attempt){
+        if(destroyed||!resumed)return;
+        if((running||DiagnosticLease.held())&&attempt<40){handler.postDelayed(()->reofferGarageAfterStop(attempt+1),250);return;}
+        if(!offerGarageChoice(this::connectGlobal))showVehicleIdentity(this::connectGlobal);
+    }
+    /** Ligne ajoutée au résultat du scan : ce que la vérification de la voiture a trouvé. */
+    private String identityCheckLine(){
+        if(!identityMismatches.isEmpty())return "\nÉcart avec la voiture choisie · à confirmer";
+        if(!identityMatches.isEmpty())return "\nVoiture reconnue · "+identityMatches.size()+" calculateur(s) identique(s) au dernier relevé de ce Coupé";
+        if(!identityFirst.isEmpty())return "\nPremier relevé de ce Coupé · ses calculateurs serviront à le reconnaître";
+        return "";
+    }
+    /** OPR facultatif, tel que saisi (sans espaces, en majuscules). */
+    static String normalizeOpr(String opr){return opr==null?"":opr.replaceAll("\\s","").toUpperCase(Locale.ROOT);}
+    private String rememberedOpr(String vin){return VehicleEcuMemory.validVin(vin)?getSharedPreferences("vehicle_opr",MODE_PRIVATE).getString(ClubBridge.normalizeVin(vin),""):"";}
     private void markLinkResetRequired(String reason) {
         linkResetRequired=true;
         getSharedPreferences("lexia_link",MODE_PRIVATE).edit().putBoolean("resetRequired",true).putString("reason",reason).apply();
@@ -1380,14 +1562,79 @@ public final class UsbDiagnosticActivity extends Activity {
         setStatus("Liaison Lexia remise à zéro · nouvelle lecture",AMBER);
         next.run();
     }
-    private VciUsbProtocol liveProtocol(AndroidLexiaUsb link,String module) {
-        return new VciUsbProtocol(link,20000,(elapsed,limit)->{
+    private VciUsbProtocol.Busy liveBusy(String module) {
+        return (elapsed,limit)->{
             String title=module.equals("global")?globalCurrentTitle:module;
             String step=(stopRequested||globalCancel&&module.equals("global")?"Arrêt demandé · attente de la réponse en cours\n":"")+title+" · Lexia occupé : "+elapsed/1000+" s · attente maximale "+limit/1000+" s";
             ui(()->{if(operationUi.open&&!operationUi.finished){operationUi.phase(step);refreshOperation();}else if(inlineModule!=null)inlineStep.setText(step);});
-        });
+        };
     }
-    private byte[] exchangeLive(VciUsbProtocol protocol,byte[] body)throws IOException {
+    private VciUsbProtocol liveProtocol(AndroidLexiaUsb link,String module) {
+        return new VciUsbProtocol(link,20000,liveBusy(module));
+    }
+    /** Ouvre la LEXIA pour une session : par le câble USB s'il est branché (device), sinon par la passerelle Bluetooth. */
+    private LexiaPort openLexia(UsbDevice device,AndroidLexiaUsb.Trace trace,String module)throws IOException {
+        if(device!=null){AndroidLexiaUsb link=new AndroidLexiaUsb(manager,device,trace);return new LexiaPort(liveProtocol(link,module),link,"câble USB "+device.getDeviceName(),false);}
+        BleLexiaGateway g=gateway;
+        if(g==null||!g.lexiaReady())throw new IOException("Pas de réponse USB : LEXIA absente (ni câble, ni passerelle Bluetooth prête)");
+        return new LexiaPort(g.open(20000,liveBusy(module)),null,"passerelle Bluetooth "+g.address(),true);
+    }
+    private boolean gatewayReady(){BleLexiaGateway g=gateway;return g!=null&&g.lexiaReady();}
+    // ── Affichage miroir (08/12/2026) : « que l'affichage soit le même l'un comme l'autre, un seul contrôle avec le
+    // premier connecté ». L'appareil qui commande publie ce qu'il reçoit du moteur ; l'autre l'affiche tel quel.
+    private long mirrorSeenAt;
+    private void mirror(String frame){BleLexiaGateway g=gateway;if(g!=null)g.publishDisplay(frame);}
+    private boolean mirrorLive(){BleLexiaGateway g=gateway;return g!=null&&g.displayOnly()&&!running&&mirrorSeenAt>0&&SystemClock.elapsedRealtime()-mirrorSeenAt<3000;}
+    private void applyMirror(String text){
+        BleLexiaGateway g=gateway;
+        if(destroyed||running||g==null||!g.displayOnly())return; // cet appareil lit lui-même : il ignore le miroir
+        GatewayMirror.Frame frame=GatewayMirror.parse(text);if(frame==null)return;
+        long now=SystemClock.elapsedRealtime();
+        if(mirrorSeenAt==0||now-mirrorSeenAt>5000){
+            // Début (ou reprise) de l'affichage miroir : comme une nouvelle session moteur, sans aucune requête.
+            motorSessionStart=now;startupChecklist.reset();startupChecklist.search(now);if(checklistView!=null)checklistView.invalidate();
+            if(!selectedModule.equals("motor")){selectedModule="motor";showTab(0);controls();}
+        }
+        mirrorSeenAt=now;
+        if(frame.kind==GatewayMirror.IDENTIFIED){
+            recognizedReference=frame.text;
+            if(FunctionCatalog.MP70_REFERENCE.equals(frame.text)&&!startupChecklist.started()){startupChecklist.begin();if(checklistView!=null)checklistView.invalidate();}
+            controls();
+        }else if(frame.kind==GatewayMirror.VALUES){
+            received++;measurementRevision++;motorSampleWallTime=System.currentTimeMillis();
+            for(Map.Entry<String,Double> entry:frame.values.entrySet()){values.put(entry.getKey(),entry.getValue());ages.put(entry.getKey(),now);}
+            useFuelEngine(null);fuelEconomy.sample(frame.values,now);
+            if(!operationUi.open)setStatus("AFFICHAGE · l’autre appareil commande la LEXIA",LIME);
+            renderValues();
+        }else if(frame.kind==GatewayMirror.FAULTS){
+            startupChecklist.faults(recognizedReference,frame.items,now);if(checklistView!=null)checklistView.invalidate();
+            faultText=EcuFaults.motor(recognizedReference,frame.items);
+            faultStamp.setText("Défauts lus par l’autre appareil : "+new SimpleDateFormat("HH:mm:ss",Locale.FRANCE).format(new Date()));
+            renderMotorFaults();
+        }else if(frame.kind==GatewayMirror.ENDED){
+            setStatus("Lecture arrêtée sur l’appareil qui commande",AMBER);
+        }
+    }
+    private void gatewayChanged(){
+        if(destroyed)return;
+        boolean ready=gatewayReady();
+        refreshDevice();
+        boolean usb;try{usb=findDevice()!=null;}catch(IOException e){usb=true;}
+        if(ready&&!gatewayWasReady&&!running&&!usb&&!returnToStartupAfterClose)handler.post(this::autoConnectVisible);
+        else if(!ready&&gatewayWasReady&&!usb){
+            // Comme un câble débranché : liaison remise à zéro et retour à l'écran de connexion.
+            returnToStartupAfterClose=true;resetLexiaLink();requestStop();
+            setStatus("Passerelle Bluetooth : LEXIA débranchée ou liaison perdue · retour à l’écran de connexion",AMBER);
+        }
+        else if(gatewayWasDisplay&&!gateway.displayOnly()&&!ready&&!usb&&!running){
+            // L'appareil qui commandait est parti (08/12/2026) : celui-ci prend la commande. Sans LEXIA prête sur la
+            // passerelle, retour à l'écran d'attente, qui relancera la lecture dès qu'elle le sera.
+            returnToStartupAfterClose=true;
+            setStatus("L’autre appareil s’est déconnecté : cet appareil commande la LEXIA · retour à l’écran de connexion",AMBER);
+        }
+        gatewayWasReady=ready;gatewayWasDisplay=gateway.displayOnly();
+    }
+    private byte[] exchangeLive(LexiaChannel protocol,byte[] body)throws IOException {
         try{return protocol.exchange(body);}catch(IOException e){if(protocol.needsRecovery())markLinkResetRequired(e.getMessage());throw e;}
     }
     private static String scanModule(String profile) {return profile.startsWith("abs")?"abs":profile.startsWith("auto")?"automatic":profile;}
@@ -1438,7 +1685,7 @@ public final class UsbDiagnosticActivity extends Activity {
         EditText damInput=new EditText(this);damInput.setSingleLine();damInput.setHint("OPR / DAM · conseillé, facultatif");damInput.setText(vehicleDam);content.addView(damInput);
         Button garage=button(garageLabel(),null);content.addView(garage,1);
         garage.setOnClickListener(v->showGarageChooser(()->{vinInput.setText(vehicleVin);damInput.setText(vehicleDam);garage.setText(garageLabel());}));
-        content.addView(text("Le VIN est obligatoire pour associer l’analyse à la bonne voiture. L’OPR est conseillé. Le type de multiplexage doit être confirmé s’il n’est pas connu.",13,MUTED));
+        content.addView(text("Le VIN est obligatoire pour associer l’analyse à la bonne voiture et la vérifier au branchement. L’OPR est conseillé. Le type de multiplexage doit être confirmé s’il n’est pas connu.",13,MUTED));
         java.util.Map<String,CheckBox> choices=new java.util.LinkedHashMap<>();
         for(int i=0;i<ScanEquipment.MODULES.length;i++) {
             String id=ScanEquipment.MODULES[i];if(vehiclePlan.module(id)==null)continue;
@@ -1470,8 +1717,8 @@ public final class UsbDiagnosticActivity extends Activity {
         pendingGlobal=true;
         try {
             UsbDevice device=findDevice();
-            if(device==null){pendingGlobal=false;refreshDevice();setStatus("Branche le Lexia en OTG pour rechercher les calculateurs",AMBER);return;}
-            if(manager.hasPermission(device))beginGlobal(device);
+            if(device==null&&!gatewayReady()){pendingGlobal=false;refreshDevice();setStatus("Branche le Lexia en OTG ou sur la passerelle Bluetooth pour rechercher les calculateurs",AMBER);return;}
+            if(device==null||manager.hasPermission(device))beginGlobal(device);
             else {
                 requestUsbPermission(device);
                 setStatus("Autorise PP406 à accéder au Lexia pour le scan global",AMBER);
@@ -1500,8 +1747,9 @@ public final class UsbDiagnosticActivity extends Activity {
         pendingGlobal=false;
         try {
             UsbDevice device = findDevice();
-            if (device == null) {inlineRequested=false;inlineFinish(selectedModule,"Lexia absent · derniers relevés conservés");refreshDevice(); setStatus("Lexia absent du port USB de la tablette",AMBER); return; }
-            if (manager.hasPermission(device)) begin(device);
+            if (device == null && !gatewayReady()) {inlineRequested=false;inlineFinish(selectedModule,"Lexia absent · derniers relevés conservés");refreshDevice();
+                setStatus(gateway!=null&&gateway.displayOnly()?"Affichage seulement : l’autre appareil (connecté en premier) commande la LEXIA":"Lexia absent : ni câble USB, ni passerelle Bluetooth prête",AMBER); return; }
+            if (device == null || manager.hasPermission(device)) begin(device);
             else {
                 requestUsbPermission(device);
                 setStatus("Autorise PP406 à accéder au Lexia",AMBER);
@@ -1616,9 +1864,9 @@ public final class UsbDiagnosticActivity extends Activity {
                 try(SessionJournal log=openJournal("usb-global")) {
                     log(log,"start","mode","global_read_only","vehicle_plan",plan.key,"app",BuildInfo.VERSION);
                     log(log,"scan_equipment","omitted_by_user",equipment.omitted().toString());
-                    try(AndroidLexiaUsb link=new AndroidLexiaUsb(manager,device,(direction,data)->
-                        SensitiveDiagnostics.recordTransfer(probingModule[0],(dir,bytes)->log(log,"usb","profile",probing[0],"direction",dir,"hex",VciUsbProtocol.hex(bytes)),direction,data))) {
-                        VciUsbProtocol protocol=liveProtocol(link,"global");
+                    try(LexiaPort link=openLexia(device,(direction,data)->
+                        SensitiveDiagnostics.recordTransfer(probingModule[0],(dir,bytes)->log(log,"usb","profile",probing[0],"direction",dir,"hex",VciUsbProtocol.hex(bytes)),direction,data),"global")) {
+                        LexiaChannel protocol=link.channel;log(log,"link","via",link.description);
                         final Map<String,String> resolved=new LinkedHashMap<>();
                         List<GlobalEcuScan.Row> scanRows=GlobalEcuScan.run(scan,new GlobalEcuScan.Runner(){
                             public boolean stopped(){return globalCancel||stopRequested||!resumed;}
@@ -1739,14 +1987,15 @@ public final class UsbDiagnosticActivity extends Activity {
                 final String result=outcome+(linkResetRequired?"\nLiaison non synchronisée · touche Lire pour tout relancer (ou débranche et rebranche le Lexia).":contactCycleRequired?"\nVerrouillage interrogé : couper puis remettre le contact avant une nouvelle session.":"");
                 ui(()->{
                     if(engineChoiceDialog!=null){engineChoiceDialog.dismiss();engineChoiceDialog=null;}
-                    operationUi.finish(result);showTab(selectedTab);setStatus(result,AMBER);refreshOperation();controls();refreshDevice();
+                    final String shown=result+(scan.paused()?"":identityCheckLine());
+                    operationUi.finish(shown);showTab(selectedTab);setStatus(shown,AMBER);refreshOperation();controls();refreshDevice();
                     if(scan.paused()&&!globalCancel&&!stopRequested&&resumed) {
                         // The prior ECU is finished and the USB lease released
                         // before the picker can start a different engine profile.
                         scanContinuation=scan;operationUi.acknowledge(false,false);
                         if(operationDialog!=null){operationDialog.dismiss();operationDialog=null;}
                         showVehicleFallback();
-                    }
+                    }else showIdentityMismatch();
                 });
             }
         },"PP406-global-read-only").start();
@@ -1832,8 +2081,8 @@ public final class UsbDiagnosticActivity extends Activity {
         try{
             try(SessionJournal journal=openJournal("usb-reader")){
                 log(journal,"start","mode","fixed_read_only","module",module,"profile",profile,"app",BuildInfo.VERSION);
-                try(AndroidLexiaUsb link=new AndroidLexiaUsb(manager,device,(direction,data)->log(journal,"usb","direction",direction,"hex",VciUsbProtocol.hex(data)))){
-                    VciUsbProtocol protocol=liveProtocol(link,module);EngineReadSession current=genericReader(profile,module,body->exchangeLive(protocol,body),journal,raw->{});
+                try(LexiaPort link=openLexia(device,(direction,data)->log(journal,"usb","direction",direction,"hex",VciUsbProtocol.hex(data)),module)){
+                    LexiaChannel protocol=link.channel;log(journal,"link","via",link.description);EngineReadSession current=genericReader(profile,module,body->exchangeLive(protocol,body),journal,raw->{});
                     genericSession=current;if(stopRequested||!resumed)current.stop();current.run(0);
                 }catch(Exception e){log(journal,"error","message",e.toString());throw e;}finally{log(journal,"end","message","handle closed");}
             }
@@ -1848,10 +2097,10 @@ public final class UsbDiagnosticActivity extends Activity {
         String outcome=module.equals("locking")?"Lecture Kiekert arrêtée · commande de fin omise · couper le contact avant de changer de module":"Lecture arrêtée · session fermée";
         try {
             try(SessionJournal log=openJournal("usb-"+module)) {
-                log(log,"start","module",module,"profile",profileId,"device",device.getDeviceName(),"api",Build.VERSION.SDK_INT,"app",BuildInfo.VERSION);
-                try(AndroidLexiaUsb link=new AndroidLexiaUsb(manager,device,(direction,data)->
-                    SensitiveDiagnostics.recordTransfer(module,(dir,bytes)->log(log,"usb","direction",dir,"hex",VciUsbProtocol.hex(bytes)),direction,data))) {
-                    VciUsbProtocol protocol=liveProtocol(link,module);
+                log(log,"start","module",module,"profile",profileId,"device",device==null?"passerelle Bluetooth":device.getDeviceName(),"api",Build.VERSION.SDK_INT,"app",BuildInfo.VERSION);
+                try(LexiaPort link=openLexia(device,(direction,data)->
+                    SensitiveDiagnostics.recordTransfer(module,(dir,bytes)->log(log,"usb","direction",dir,"hex",VciUsbProtocol.hex(bytes)),direction,data),module)) {
+                    LexiaChannel protocol=link.channel;log(log,"link","via",link.description);
                     OtherEcuSession current=new OtherEcuSession(profileId,body->exchangeLive(protocol,body),new OtherEcuSession.Listener() {
                         @Override public void record(String name,byte[] request,byte[] response,int status,byte[] data)throws IOException {
                             if(SensitiveDiagnostics.hideRaw(module))log(log,"command","module",module,"name",name,"status",status);
@@ -1917,14 +2166,18 @@ public final class UsbDiagnosticActivity extends Activity {
         try {
             try (SessionJournal log=openJournal("usb")) {
                 motorJournal=log;
-                log(log,"start","device",device.getDeviceName(),"api",Build.VERSION.SDK_INT,"app",BuildInfo.VERSION);
-                try (AndroidLexiaUsb link = new AndroidLexiaUsb(manager,device,(direction,data) -> log(log,"usb","direction",direction,"hex",VciUsbProtocol.hex(data)))) {
-                    VciUsbProtocol protocol = liveProtocol(link,"motor");
+                log(log,"start","device",device==null?"passerelle Bluetooth":device.getDeviceName(),"api",Build.VERSION.SDK_INT,"app",BuildInfo.VERSION);
+                // Le temps d'écriture du journal est mesuré : il se fait pendant chaque requête USB (débogage latence).
+                try (LexiaPort link = openLexia(device,(direction,data) -> {long written=System.nanoTime();log(log,"usb","direction",direction,"hex",VciUsbProtocol.hex(data));latency.journal(System.nanoTime()-written);},"motor")) {
+                    LexiaChannel protocol = link.channel;log(log,"link","via",link.description);
+                    latency.reset();latency.loop(MeasurementPages.groups(),Mp70Session.MEASUREMENT_PAUSE_MS);latency.via(link.bluetooth,link.bluetooth?BleLexiaGateway.POLL_MS:20);
                     boolean scheduleOutside=outsideBeforeMotor&&readMotorOutside(body->exchangeLive(protocol,body),log);
-                    Mp70Session current = new Mp70Session(body->exchangeLive(protocol,body),new Mp70Session.Listener() {
+                    Mp70Session current = new Mp70Session(body->{long sent=System.nanoTime();byte[] reply=exchangeLive(protocol,body);latency.exchanged(sent,System.nanoTime(),protocol.lastBusyPolls());latency.gateway(protocol.lastGatewayUsbNanos());return reply;},new Mp70Session.Listener() {
                         @Override public void plannedPause(boolean paused){FuelRecording recording=liveRecording;if(recording!=null)recording.plannedPause(paused,SystemClock.elapsedRealtime(),System.currentTimeMillis());}
                         @Override public void record(String name,byte[] request,byte[] response,int status,byte[] data) throws IOException {
+                            long written=System.nanoTime();
                             log(log,"command","name",name,"request",VciUsbProtocol.hex(request),"response",VciUsbProtocol.hex(response),"status",status,"data",VciUsbProtocol.hex(data));
+                            latency.journal(System.nanoTime()-written);
                             if (name.startsWith("context:")) ui(() -> { faultText += "\nContexte "+name.substring(8)+" : "+VciUsbProtocol.hex(data);rememberFaultReport("motor","motor",faultText,true);if(operationUi.open&&operationUi.module.equals("motor")&&!operationUi.faultsHidden("motor"))operationFaultResult=faultText;renderMotorFaults(); });
                         }
                         @Override public void state(String message) { ui(() -> {
@@ -1939,6 +2192,7 @@ public final class UsbDiagnosticActivity extends Activity {
                         }); }
                         @Override public void identified(String reference) {
                             FuelRecording recording=liveRecording;if(recording!=null)recording.identified(reference);
+                            mirror(GatewayMirror.identified(reference));
                             ui(() -> { rememberEcu("motor","motor",reference);recognizedReference=reference;readIssues.remove("motor");
                                 // Contrôle au démarrage : seulement avec la table de défauts du MP7.0 du V6 ES9J4.
                                 if(FunctionCatalog.MP70_REFERENCE.equals(reference)&&!startupChecklist.started()){startupChecklist.begin();if(checklistView!=null)checklistView.invalidate();}
@@ -1946,6 +2200,11 @@ public final class UsbDiagnosticActivity extends Activity {
                         }
                         @Override public void values(int group,String hex,Map<String,Double> decoded) {
                             long now=SystemClock.elapsedRealtime(),wall=System.currentTimeMillis();
+                            final long receivedNs=System.nanoTime();
+                            mirror(GatewayMirror.values(group,decoded));
+                            if(group==2){latency.rpm(receivedNs);
+                                // Résumé de latence dans le journal toutes les 10 s : base de la comparaison USB / Bluetooth.
+                                if(receivedNs-latencyLoggedAt>10_000_000_000L){latencyLoggedAt=receivedNs;try{log(log,"latency",latency.journalFields(receivedNs));}catch(IOException ignored){}}}
                             FuelRecording recording=liveRecording;if(recording!=null){recording.sample(group,decoded,now,wall);
                                 if(group==2&&hex!=null&&hex.length()==48&&decoded.containsKey("speed_kmh"))try{recording.speedReference(Integer.parseInt(hex.substring(42,44),16),decoded.get("speed_kmh"),gpsSpeed==null?null:gpsSpeed.snapshot(now),now,wall);}catch(NumberFormatException ignored){}
                             }
@@ -1961,11 +2220,14 @@ public final class UsbDiagnosticActivity extends Activity {
                                 raw.setText(lines.toString());
                                 if(!operationUi.open)setStatus("LECTURE EN DIRECT · moteur MP7.0",LIME);
                                 renderValues(); // Present this actual response immediately.
+                                latency.processed(receivedNs,System.nanoTime());
+                                if(latencyDebug)android.view.Choreographer.getInstance().postFrameCallback(frame->latency.onScreen(receivedNs,System.nanoTime()));
                                 maybeAskFuelAfterConnect();
                             });
                         }
                         @Override public void faults(List<String> codes) {
                             String clock=new SimpleDateFormat("HH:mm:ss",Locale.FRANCE).format(new Date());
+                            mirror(GatewayMirror.faults(codes));
                             ui(() -> { startupChecklist.faults(recognizedReference,codes,SystemClock.elapsedRealtime());if(checklistView!=null)checklistView.invalidate();
                                 faultText=EcuFaults.motor(recognizedReference,codes);rememberFaultReport("motor","motor",faultText);if(operationUi.open&&operationUi.module.equals("motor")&&!operationUi.faultsHidden("motor"))operationFaultResult=faultText; if(!operationUi.faultsHidden("motor"))faultStamp.setText("Dernière lecture réelle : "+clock);renderMotorFaults(); });
                         }
@@ -2007,7 +2269,7 @@ public final class UsbDiagnosticActivity extends Activity {
             }
         } catch(Exception e) { outcome=readInterruption(e); otherEcu=otherMotorReference(e); }
         finally {
-            session=null; running=false;outsidePolling=false;
+            session=null; running=false;outsidePolling=false;mirror(GatewayMirror.ended());
             String finalOutcome=outcome;final boolean differentEcu=otherEcu;
             ui(() -> {
                 if(differentEcu)otherMotorEcu=true;
@@ -2024,8 +2286,8 @@ public final class UsbDiagnosticActivity extends Activity {
     private void readOutsideSeparately(){
         if(running||DiagnosticLease.held()||operationUi.open||permissionPending){setStatus("Lecture moteur conservée · arrêter explicitement avant une lecture extérieure séparée",AMBER);return;}
         if(linkResetRequired){confirmLinkReset(this::readOutsideSeparately);return;}
-        try{UsbDevice device=findDevice();if(device==null){setStatus("Branche le Lexia pour lire la température extérieure",AMBER);return;}
-            pendingGlobal=false;pendingOutsideRead=true;if(manager.hasPermission(device)){pendingOutsideRead=false;beginOutsideRead(device);}else requestUsbPermission(device);
+        try{UsbDevice device=findDevice();if(device==null&&!gatewayReady()){setStatus("Branche le Lexia pour lire la température extérieure",AMBER);return;}
+            pendingGlobal=false;pendingOutsideRead=true;if(device==null||manager.hasPermission(device)){pendingOutsideRead=false;beginOutsideRead(device);}else requestUsbPermission(device);
         }catch(IOException e){setStatus("Température extérieure : "+e.getMessage(),AMBER);}
     }
     private boolean readMotorOutside(Mp70Session.Transport transport,PrintWriter journal)throws IOException{
@@ -2037,7 +2299,17 @@ public final class UsbDiagnosticActivity extends Activity {
             public void measurements(Map<String,Double> sample){retainClimateSample(sample);}
         },asset("climate-coupler.bin"),asset("climate-program.bin"));otherSession=reader;
         try{reader.readClimateSnapshot(()->stopRequested||!resumed);outsideReadIssue="";return true;}
-        catch(IOException e){outsideReadIssue=e.getMessage();log(journal,"outside_unavailable","message",e.toString());if(!reader.mayTryAnotherProfile())throw e;return false;}
+        catch(IOException e){
+            outsideReadIssue=e.getMessage();log(journal,"outside_unavailable","message",e.toString());
+            if(reader.mayTryAnotherProfile())return false;
+            if(stopRequested||!resumed||!reader.linkIntact())throw e;
+            // Clim muette (identify : états 212/213, 07 et 08/12/2026) mais réponses Lexia complètes : avant, toute la
+            // lecture moteur s'arrêtait. La session clim est fermée sans attendre de confirmation et le moteur continue.
+            reader.finishQuietly();
+            if(!reader.linkIntact())throw e;
+            log(journal,"outside_skipped","message","Température extérieure non lue · lecture moteur poursuivie");
+            return true; // nouvel essai à la prochaine actualisation (1 h)
+        }
         finally{otherSession=null;outsidePolling=false;}
     }
     private void beginOutsideRead(UsbDevice device){
@@ -2045,8 +2317,8 @@ public final class UsbDiagnosticActivity extends Activity {
         running=true;stopRequested=false;activeModule="outside_read";outsidePolling=true;inlineStart("outside_read","Lecture séparée de la température extérieure…");controls();
         new Thread(()->{
             String outcome="Température extérieure lue · relevé conservé";
-            try(SessionJournal journal=openJournal("usb-outside");AndroidLexiaUsb link=new AndroidLexiaUsb(manager,device,(direction,data)->log(journal,"usb","direction",direction,"hex",VciUsbProtocol.hex(data)))){
-                VciUsbProtocol protocol=liveProtocol(link,"climate");
+            try(SessionJournal journal=openJournal("usb-outside");LexiaPort link=openLexia(device,(direction,data)->log(journal,"usb","direction",direction,"hex",VciUsbProtocol.hex(data)),"climate")){
+                LexiaChannel protocol=link.channel;
                 OtherEcuSession reader=new OtherEcuSession("climate",body->exchangeLive(protocol,body),new OtherEcuSession.Listener(){
                     public void record(String name,byte[] q,byte[] r,int status,byte[] d)throws IOException{log(journal,"command","name",name,"status",status,"data",VciUsbProtocol.hex(d));}
                     public void state(String s){}public void identified(String r,String raw){}public void values(String s){}public void faults(String s){}
@@ -2205,8 +2477,8 @@ public final class UsbDiagnosticActivity extends Activity {
     }
     private void showMainMenu(){
         new AlertDialog.Builder(this).setTitle("PP406 · diagnostique · "+BuildInfo.VERSION)
-            .setItems(new String[]{"‹ Retour","Choisir le modèle à rechercher","Véhicule du garage · VIN / OPR","Documents techniques Club","Voir les derniers défauts","Valeurs · lecture, couleurs et aide","Connexion et journal","Compatibilité","Retour au cockpit","Calculateurs mémorisés pour ce VIN","Surveillance des défauts · Club","Mises à jour · sans USB","Affichage · chiffres ou compteurs à aiguilles","Signaler un problème","Analyse d’une capture VAN · test"},(d,index)->{
-                switch(index){case 0:navigateBack();break;case 1:showVehicleFallback();break;case 2:showGarageChooser();break;case 3:showClubDocuments();break;case 4:showFaultResults();break;case 5:showMeasurementMenu();break;case 6:showConnectionDetails();break;case 7:showCompatibility();break;case 8:requestStop();Intent launch=getPackageManager().getLaunchIntentForPackage("com.novalysapps.coupe406launcher");if(launch!=null)startActivity(launch);else finish();break;case 9:new AlertDialog.Builder(this).setTitle("Calculateurs mémorisés par VIN").setMessage(VehicleEcuMemory.validVin(vehicleVin)?VehicleEcuMemory.description(VehicleEcuMemory.load(this,vehicleVin)):"Sélectionne une voiture du garage ou saisis son VIN, puis effectue un scan.").setPositiveButton("Fermer",null).show();break;case 10:showFaultMonitor();break;case 11:AppUpdates.show(this,()->running||globalRunning||operationUi.open||permissionPending||DiagnosticLease.held()||FaultMonitorService.active());break;case 12:showDisplayChoice();break;case 13:showReportProblem();break;case 14:showVanCaptureAnalysis();break;}
+            .setItems(new String[]{"‹ Retour","Choisir le modèle à rechercher","Véhicule du garage · VIN / OPR","Documents techniques Club","Voir les derniers défauts","Valeurs · lecture, couleurs et aide","Connexion et journal","Compatibilité","Retour au cockpit","Calculateurs mémorisés pour ce VIN","Surveillance des défauts · Club","Mises à jour · sans USB","Affichage · chiffres ou compteurs à aiguilles","Signaler un problème","Analyse d’une capture VAN · test","Passerelle Bluetooth LEXIA","Débogage latence · LEXIA → écran"},(d,index)->{
+                switch(index){case 0:navigateBack();break;case 1:showVehicleFallback();break;case 2:showGarageChooser();break;case 3:showClubDocuments();break;case 4:showFaultResults();break;case 5:showMeasurementMenu();break;case 6:showConnectionDetails();break;case 7:showCompatibility();break;case 8:requestStop();Intent launch=getPackageManager().getLaunchIntentForPackage("com.novalysapps.coupe406launcher");if(launch!=null)startActivity(launch);else finish();break;case 9:new AlertDialog.Builder(this).setTitle("Calculateurs mémorisés par VIN").setMessage(VehicleEcuMemory.validVin(vehicleVin)?VehicleEcuMemory.description(VehicleEcuMemory.load(this,vehicleVin)):"Sélectionne une voiture du garage ou saisis son VIN, puis effectue un scan.").setPositiveButton("Fermer",null).show();break;case 10:showFaultMonitor();break;case 11:AppUpdates.show(this,()->running||globalRunning||operationUi.open||permissionPending||DiagnosticLease.held()||FaultMonitorService.active());break;case 12:showDisplayChoice();break;case 13:showReportProblem();break;case 14:showVanCaptureAnalysis();break;case 15:showGatewaySettings();break;case 16:showLatencyDebug();break;}
             }).show();
     }
     private void showVanCaptureAnalysis(){
@@ -2278,12 +2550,13 @@ public final class UsbDiagnosticActivity extends Activity {
             ui(()->{
                 clubLoading=false;clubCatalog=result;
                 clubStatus=result==null?"Club indisponible : "+error:result.vehicles.length()+" voiture(s), "+result.documents.length()+" document(s)";
+                SupportLogs.note(this,"club",clubStatus);
                 if(result==null||result.car(selectedCarId)==null)selectedCarId="";
                 if(requestedClubCarId!=null){
                     JSONObject car=result==null?null:result.car(requestedClubCarId);requestedClubCarId=null;
                     if(car==null){garageIntentUnresolved=true;setStatus("Voiture du garage introuvable · ouvre le Club et vérifie le compte",AMBER);}
                     else if(running||DiagnosticLease.held())setStatus("Session en cours · arrête la lecture avant de changer de voiture du garage",AMBER);
-                    else {selectGarageCar(car);setStatus("Garage associé · "+garageLabel()+" · prêt à connecter",LIME);}
+                    else {selectGarageCar(car);garageConfirmed=true;setStatus("Garage associé · "+garageLabel()+" · prêt à connecter",LIME);}
                 }else if(selectedCarId.isEmpty()&&result!=null){JSONObject car=result.uniqueVin(vehicleVin);if(car!=null)selectedCarId=car.optString("carId");}
                 if(ready!=null)ready.run();
             });
@@ -2300,7 +2573,10 @@ public final class UsbDiagnosticActivity extends Activity {
     private void selectGarageCar(JSONObject car){
         garageIntentUnresolved=false;
         String previousVin=vehicleVin;
-        selectedCarId=car.optString("carId","");vehicleVin=ClubBridge.normalizeVin(car.optString("vin",""));vehicleDam=car.optString("dam","");saveVehicleIdentity();
+        selectedCarId=car.optString("carId","");vehicleVin=ClubBridge.normalizeVin(car.optString("vin",""));vehicleDam=normalizeOpr(car.optString("dam",""));
+        // L'OPR du Club prime ; à défaut, celui déjà saisi pour ce VIN dans PP406.
+        if(vehicleDam.isEmpty())vehicleDam=rememberedOpr(vehicleVin);
+        saveVehicleIdentity();
         rememberedEcus=VehicleEcuMemory.load(this,vehicleVin);
         if(!previousVin.equals(vehicleVin))vehicleChanged();
         if(vehicleContextReady())applyArchitecturePlan();
@@ -2313,11 +2589,15 @@ public final class UsbDiagnosticActivity extends Activity {
     }
     private void vehicleChanged(){
         restoreVehiclePlan();scanContinuation=null;selectedModule="motor";selectedFuel="";
+        identityConfirmedVin="";
         clearScanReadings();restoreRememberedProfiles();restoreScanEquipment();rebuildModuleButtons();showTab(0);
     }
     private boolean vehicleContextReady(){return VehicleArchitecture.ready(vehicleVin,vehicleArchitecture());}
     private void requestVehicleContext(Runnable next){
-        if(!VehicleEcuMemory.validVin(vehicleVin)){showVehicleIdentity(()->requestVehicleContext(next));return;}
+        if(!VehicleEcuMemory.validVin(vehicleVin)){
+            if(!offerGarageChoice(()->requestVehicleContext(next)))showVehicleIdentity(()->requestVehicleContext(next));
+            return;
+        }
         if(!VehicleArchitecture.ready(vehicleVin,vehicleArchitecture())){showVehicleArchitecture(next);return;}
         applyArchitecturePlan();if(next!=null)next.run();
     }
@@ -2349,14 +2629,61 @@ public final class UsbDiagnosticActivity extends Activity {
     }
     private void applyVehicleIdentity(String vin,String dam){
         String previousVin=vehicleVin;
-        vehicleVin=ClubBridge.normalizeVin(vin);vehicleDam=dam.trim().toUpperCase(Locale.ROOT);saveVehicleIdentity();
+        vehicleVin=ClubBridge.normalizeVin(vin);vehicleDam=normalizeOpr(dam);saveVehicleIdentity();
+        if(VehicleEcuMemory.validVin(vehicleVin)&&!vehicleDam.isEmpty())getSharedPreferences("vehicle_opr",MODE_PRIVATE).edit().putString(vehicleVin,vehicleDam).apply();
         rememberedEcus=VehicleEcuMemory.load(this,vehicleVin);
         if(!vehicleVin.equals(previousVin))vehicleChanged();
+        boolean keepGarageCar=garageCarAwaitingVin;garageCarAwaitingVin=false;
         if(!vehicleVin.isEmpty()){
             JSONObject matched=clubCatalog==null?null:clubCatalog.uniqueVin(vehicleVin);
-            // An unmatched or ambiguous VIN never inherits a previous vehicle's association.
-            selectedCarId=matched==null?"":matched.optString("carId","");
+            // An unmatched or ambiguous VIN never inherits a previous vehicle's association,
+            // sauf la voiture du garage qui vient d'être choisie sans VIN : c'est son VIN qu'on saisit.
+            JSONObject chosen=clubCatalog==null?null:clubCatalog.car(selectedCarId);
+            if(matched!=null)selectedCarId=matched.optString("carId","");
+            else if(!(keepGarageCar&&chosen!=null))selectedCarId="";
         }else if(clubCatalog==null||clubCatalog.car(selectedCarId)==null)selectedCarId="";
+    }
+    /** Propose les voitures du garage Club ; renvoie false si le garage est vide ou illisible. */
+    private boolean offerGarageChoice(Runnable next){
+        if(garageChoiceDialog!=null)return true;
+        final ClubBridge.Catalog catalog=clubCatalog;
+        final int count=catalog==null?0:catalog.vehicles.length();
+        if(count==0||running||DiagnosticLease.held()||permissionPending||!resumed||destroyed)return false;
+        String[] labels=new String[count+1];
+        for(int i=0;i<count;i++){JSONObject car=catalog.vehicles.optJSONObject(i);labels[i]=car==null?"Voiture du garage":garageChoiceLabel(car);}
+        labels[count]="Autre voiture · saisir son VIN";
+        garageChoiceDialog=new AlertDialog.Builder(this).setTitle("Quelle voiture de ton garage est branchée ?").setCancelable(false)
+            .setItems(labels,(d,index)->{
+                garageConfirmed=true;
+                JSONObject car=index<count?catalog.vehicles.optJSONObject(index):null;
+                if(car==null){
+                    if(!selectedCarId.isEmpty()){applyVehicleIdentity("","");selectedCarId="";}
+                    SupportLogs.note(this,"garage_choice","autre voiture · saisie du VIN");
+                    showVehicleIdentity(next);return;
+                }
+                selectGarageCar(car);
+                SupportLogs.note(this,"garage_choice","voiture "+(index+1)+"/"+count+" · VIN "+(VehicleEcuMemory.validVin(vehicleVin)?"valide":"absent"));
+                if(!VehicleEcuMemory.validVin(vehicleVin)){
+                    // Le VIN est obligatoire : demandé une fois, il reste associé à la voiture choisie.
+                    garageCarAwaitingVin=true;
+                    setStatus("VIN absent de cette voiture du garage · saisis-le une fois",AMBER);
+                    showVehicleIdentity(next);return;
+                }
+                setStatus("Garage · "+garageLabel()+" · VIN et OPR repris du Club",LIME);
+                if(next!=null)handler.post(next);
+            }).create();
+        garageChoiceDialog.setOnDismissListener(d->garageChoiceDialog=null);
+        garageChoiceDialog.show();
+        SupportLogs.note(this,"garage_choice",count+" voiture(s) du garage proposée(s)");
+        return true;
+    }
+    private static String garageChoiceLabel(JSONObject car){
+        StringBuilder label=new StringBuilder(carLabel(car));
+        String color=car.optString("color","");if(!color.isEmpty())label.append(" · ").append(color);
+        String dam=car.optString("dam","");if(!dam.isEmpty())label.append(" · OPR ").append(dam);
+        String vin=ClubBridge.normalizeVin(car.optString("vin",""));
+        label.append(VehicleEcuMemory.validVin(vin)?" · VIN …"+vin.substring(11):" · VIN absent du garage");
+        return label.toString();
     }
     private void showGarageChooser(){showGarageChooser(null);}
     private void showGarageChooser(Runnable selected){
@@ -2377,11 +2704,12 @@ public final class UsbDiagnosticActivity extends Activity {
         LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(20),dp(8),dp(20),dp(8));
         EditText vin=new EditText(this);vin.setSingleLine();vin.setHint("VIN obligatoire · 17 caractères");vin.setText(vehicleVin);body.addView(vin);
         EditText dam=new EditText(this);dam.setSingleLine();dam.setHint("OPR / DAM · conseillé, facultatif");dam.setText(vehicleDam);body.addView(dam);
-        body.addView(text("Le VIN permet d’associer le diagnostic à la bonne voiture. L’OPR est recommandé ; il ne détermine pas seul les calculateurs.",14,MUTED));
-        AlertDialog identityDialog=new AlertDialog.Builder(this).setTitle("Identifier la voiture").setView(body).setNegativeButton("Annuler",null).setNeutralButton("Type de multiplexage",(d,w)->showVehicleArchitecture(null)).setPositiveButton("Enregistrer",null).create();
+        body.addView(text("Le VIN est obligatoire : PP406 ne peut pas le lire dans les calculateurs de la 406. Il est demandé une fois, "
+            +"puis retenu, et sert à vérifier à chaque branchement que la voiture branchée est bien celle choisie. "
+            +"L’OPR (sous le capot, sur la tête d’amortisseur) est conseillé mais facultatif.",14,MUTED));
+        AlertDialog identityDialog=new AlertDialog.Builder(this).setTitle("Identifier la voiture").setView(body).setCancelable(false).setNegativeButton("Annuler",null).setNeutralButton("Type de multiplexage",(d,w)->showVehicleArchitecture(null)).setPositiveButton("Enregistrer",null).create();
         deferKeyboard(identityDialog,body);identityDialog.show();identityDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            if(!VehicleEcuMemory.validVin(vin.getText().toString())){vin.setError("Saisis un VIN valide de 17 caractères");return;}
-            applyVehicleIdentity(vin.getText().toString(),dam.getText().toString());identityDialog.dismiss();setStatus(garageLabel(),selectedCarId.isEmpty()?AMBER:LIME);if(selected!=null)selected.run();
+            if(!VehicleEcuMemory.validVin(vin.getText().toString())){vin.setError("Saisis un VIN valide de 17 caractères");return;}            applyVehicleIdentity(vin.getText().toString(),dam.getText().toString());identityDialog.dismiss();setStatus(garageLabel(),selectedCarId.isEmpty()?AMBER:LIME);if(selected!=null)selected.run();
         });
     }
     private void showClubDocuments(){
@@ -2435,6 +2763,7 @@ public final class UsbDiagnosticActivity extends Activity {
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
         super.onRequestPermissionsResult(request,permissions,results);
         if(request==18406&&gpsSpeed!=null){if(resumed)gpsSpeed.start();setStatus(gpsSpeed.status(),AMBER);}
+        GatewayPicker.onPermissions(this,gatewayHost,request,results);
     }
     private void showConnectionDetails(){
         String detail=deviceInfo.getText()+"\n\n"+globalSummary.getText()+"\n\n"+logInfo.getText()+"\n\n"+raw.getText()+"\n\n"+TripBackups.status+"\nEnvoi privé des trajets par HTTPS, avec reprise automatique. Sans réseau, les fichiers restent sur la tablette.\n\n"+DiagnosticBackups.status;
@@ -2975,10 +3304,71 @@ public final class UsbDiagnosticActivity extends Activity {
                 .show();
             return;
         }
-        new AlertDialog.Builder(this).setTitle(startupChecklist.title(SystemClock.elapsedRealtime()))
+        AlertDialog.Builder list=new AlertDialog.Builder(this).setTitle(startupChecklist.title(SystemClock.elapsedRealtime()))
             .setMessage(startupChecklist.details())
             .setPositiveButton("Fermer",null)
-            .setNeutralButton("Voir les défauts",(d,w)->showTab(1))
+            .setNeutralButton("Voir les défauts",(d,w)->showTab(1));
+        if(startupChecklist.problems()>0)list.setNegativeButton("Effacer…",(d,w)->eraseFromReport("motor"));
+        list.show();
+    }
+    /** Fiche d'une ligne du contrôle : ce que veut dire l'état, chaque défaut expliqué, et l'effacement. */
+    private void showChecklistFault(StartupChecklist.Item item){
+        StartupChecklist.Status status=item.status();
+        StringBuilder text=new StringBuilder();
+        if(status==StartupChecklist.Status.FUGITIVE)
+            text.append("Fugitif : le calculateur moteur a vu ce défaut à un moment, puis il a disparu. Il reste en mémoire jusqu’à l’effacement ; ")
+                .append("ce n’est pas une panne présente en ce moment. S’il revient après l’effacement, le problème existe toujours.\n\n");
+        else if(status==StartupChecklist.Status.ERROR)
+            text.append("Erreur : le calculateur moteur voit ce défaut maintenant (permanent). Effacer ne répare rien : le défaut reviendra tant que la cause est là.\n\n");
+        else if(status==StartupChecklist.Status.UNKNOWN)
+            text.append("Code lu dans le calculateur moteur mais pas rangé par PP406 : voir le libellé ci-dessous.\n\n");
+        String value=item.value();
+        if(!value.isEmpty())text.append("Valeur en direct : ").append(value).append("\n\n");
+        for(String fault:item.faults()){
+            int cut=fault.indexOf(" · ");
+            String code=cut<0?fault:fault.substring(0,cut),label=cut<0?fault:fault.substring(cut+3);
+            text.append("Code ").append(code).append(" · ").append(label).append("\n\n")
+                .append(FaultExplanations.explain("motor",label).full()).append("\n\n");
+        }
+        text.append("Effacer : LEXIA branchée, contact mis, voiture à l’arrêt et moteur coupé. PP406 demande confirmation avant d’effacer.");
+        new AlertDialog.Builder(this).setTitle(item.label+" · "+StartupChecklist.word(status))
+            .setMessage(text.toString())
+            .setPositiveButton("Effacer…",(d,w)->eraseFromReport("motor"))
+            .setNeutralButton("Toute la liste",(d,w)->showStartupChecklist())
+            .setNegativeButton("Fermer",null)
+            .show();
+    }
+    /** Met à jour le cadre de débogage (au plus deux fois par seconde pour ne pas ralentir l'écran lui-même). */
+    private void refreshLatency(){
+        if(latencyText==null)return;
+        if(!latencyDebug){if(latencyText.getVisibility()!=View.GONE)latencyText.setVisibility(View.GONE);return;}
+        long now=SystemClock.elapsedRealtime();
+        if(latencyText.getVisibility()==View.VISIBLE&&now-latencyShownAt<500)return;
+        latencyShownAt=now;latencyText.setText(latency.text(System.nanoTime()));latencyText.setVisibility(View.VISIBLE);
+    }
+    private void setLatencyDebug(boolean on){
+        latencyDebug=on;getSharedPreferences("debug",MODE_PRIVATE).edit().putBoolean("latency",on).apply();
+        latencyShownAt=0;refreshLatency();
+    }
+    /** Menu PP406 → Passerelle Bluetooth LEXIA : état, recherche, oubli. */
+    // Passerelle Bluetooth : fenêtre et recherche dans GatewayPicker.
+    private final GatewayPicker.Host gatewayHost=new GatewayPicker.Host(){
+        @Override public void status(String text){setStatus(text,AMBER);}
+        @Override public void refresh(){refreshDevice();}
+    };
+    private void showGatewaySettings(){GatewayPicker.showSettings(this,gatewayHost);}
+    private void showLatencyDebug(){
+        new AlertDialog.Builder(this).setTitle("Débogage latence · LEXIA → écran")
+            .setMessage(latency.text(System.nanoTime())+"\n\n"
+                +"Réponse LEXIA : de l’envoi d’une requête par USB à la réponse complète (USB + LEXIA + calculateur).\n"
+                +"LEXIA occupée : nombre de fois où PP406 redemande « prête ? » à la LEXIA ; chaque relance attend 20 ms.\n"
+                +"Journal écrit : temps passé à enregistrer les échanges dans le journal de session.\n"
+                +"Requêtes : échanges avec la LEXIA par seconde.\n"
+                +"Régime rafraîchi : délai entre deux valeurs de régime reçues.\n"
+                +"Traitement : de la réponse reçue à l’écran recalculé. Jusqu’à l’écran : jusqu’à l’image suivante affichée.\n\n"
+                +"Toutes les 10 secondes, un résumé est écrit dans le journal de session pour comparer plus tard USB et Bluetooth.")
+            .setPositiveButton("Fermer",null)
+            .setNegativeButton(latencyDebug?"Arrêter le débogage":"Afficher en direct",(d,w)->setLatencyDebug(!latencyDebug))
             .show();
     }
     private void showLightHelp(int light){
@@ -2989,6 +3379,7 @@ public final class UsbDiagnosticActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("Témoin liaison")
                     .setMessage(dashboardLights.isLit(DashboardLights.LINK)?"Allumé : PP406 lit le calculateur moteur en direct par la LEXIA."
                         :"Éteint : pas de lecture moteur en direct. Branche la LEXIA et mets le contact.")
+                    .setNeutralButton(latencyDebug?"Arrêter le débogage latence":"Débogage latence",(d,w)->setLatencyDebug(!latencyDebug))
                     .setPositiveButton("Fermer",null).show();return;
             default:
                 new AlertDialog.Builder(this).setTitle("Témoin batterie")
@@ -3015,7 +3406,7 @@ public final class UsbDiagnosticActivity extends Activity {
                 +"Cette sonde dit seulement de quel côté du mélange idéal on se trouve : elle ne donne pas de chiffre de richesse.")
             .setPositiveButton("Fermer",null).show();
     }
-    private boolean motorLive(){Long speed=ages.get("speed_kmh"),rpm=ages.get("rpm");return running&&!stopRequested&&activeModule.equals("motor")&&session!=null&&session.isReady()&&!operationPending&&!coreOperationBusy()&&speed!=null&&rpm!=null&&speed>=motorSessionStart&&rpm>=motorSessionStart;}
+    private boolean motorLive(){Long speed=ages.get("speed_kmh"),rpm=ages.get("rpm");return (running&&!stopRequested&&activeModule.equals("motor")&&session!=null&&session.isReady()&&!operationPending&&!coreOperationBusy()||mirrorLive())&&speed!=null&&rpm!=null&&speed>=motorSessionStart&&rpm>=motorSessionStart;}
     private Double speedForDisplay(Double raw){
         Double shown=SpeedDisplayCalibration.display(raw);
         return "P028".equalsIgnoreCase(android.os.Build.MODEL)&&EngineValueGuide.v6Profile(recognizedReference,vehicleVin)

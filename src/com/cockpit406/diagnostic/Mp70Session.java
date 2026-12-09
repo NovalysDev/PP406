@@ -43,6 +43,13 @@ public final class Mp70Session {
     private volatile double rpm = -1, speed = -1;
     private volatile long measuredAt;
     private volatile int[] measurementGroups={2,0,1,3};
+    /** Pause programmée après chaque groupe de mesures (affichée par le mode débogage de latence). */
+    public static final long MEASUREMENT_PAUSE_MS = 50;
+    /** En dessous, le Lexia ne reçoit pas le 12 V de la prise diagnostic : contact coupé (0,6 à 0,8 V relevés les 07 et 08/12/2026). */
+    public static final double IGNITION_MIN_VOLTS = 8.0;
+    /** Attente du contact au démarrage, au plus. */
+    public static final long IGNITION_WAIT_MS = 10 * 60 * 1000L;
+    private volatile double supplyVolts = -1;
     private AuxiliaryRead auxiliaryRead;
     private volatile boolean auxiliaryReading;
     public void setAuxiliaryRead(AuxiliaryRead read){auxiliaryRead=read;}
@@ -165,6 +172,7 @@ public final class Mp70Session {
         if (name.equals("init") || name.equals("identify")) identify(data, name.equals("init"));
         if (name.equals("supply_read")) {
             if (data.length != 2 || (data[1] & 255) >= 100) throw new IOException("Tension d’interface non reconnue");
+            supplyVolts = (data[0] & 255) + (data[1] & 255) / 100.0;
             listener.state(String.format(java.util.Locale.FRANCE, "Alimentation voiture : %.2f V", (data[0] & 255) + (data[1] & 255) / 100.0));
         }
         return data;
@@ -344,6 +352,7 @@ public final class Mp70Session {
                 if (boot[i].equals("init")) initialized = true;
                 request(boot[i], i == 3);
                 if (i == 6) pause(1000);
+                if (boot[i].equals("supply_read")) waitForIgnition();
             }
             listener.identified("0261204407"); // identity validated before fault labels are rendered
             readFaultsForDisplay(true);
@@ -368,7 +377,7 @@ public final class Mp70Session {
                         readFaultsForDisplay(true);checkStop();group(2);ready=true;
                         listener.state("Lecture moteur rétablie · connexion USB conservée");
                     }
-                    pause(50);
+                    pause(MEASUREMENT_PAUSE_MS);
                     actions();
                 }
                 cycle++;
@@ -384,6 +393,22 @@ public final class Mp70Session {
             }
         }
         if (failure != null) throw failure;
+    }
+    /**
+     * Contact coupé au branchement : on attend le contact au lieu d'échouer neuf secondes plus tard sur « init »
+     * (état Lexia 129). Seule la tension est relue, rien n'est envoyé au calculateur (08/12/2026).
+     */
+    private void waitForIgnition() throws IOException {
+        long waited = 0;
+        while (supplyVolts >= 0 && supplyVolts < IGNITION_MIN_VOLTS) {
+            if (waited >= IGNITION_WAIT_MS)
+                throw new IOException(String.format(java.util.Locale.FRANCE, "Contact toujours coupé après 10 minutes (%.1f V sur la prise diagnostic)", supplyVolts));
+            checkStop();
+            listener.state(String.format(java.util.Locale.FRANCE, "Contact coupé : mets le contact, la lecture démarre toute seule (%.1f V sur la prise diagnostic)", supplyVolts));
+            pause(1000); waited += 1000;
+            checkStop();
+            request("supply_read", false);
+        }
     }
     private void pause(long ms)throws IOException {waiter.pause(ms);}
     private static void sleep(long ms) throws IOException {

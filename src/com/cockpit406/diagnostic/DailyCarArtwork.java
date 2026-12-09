@@ -24,8 +24,10 @@ final class DailyCarArtwork {
                 if(car!=null&&"Daily".equals(car.optString("usage"))){daily=car;break;}
             }
             if(daily==null&&vehicles.length()==1)daily=vehicles.optJSONObject(0);
+            if(daily==null)SupportLogs.note(context,"club_artwork","Voiture neutre · "+vehicles.length()+" voiture(s) au garage, aucune en Daily");
             if(daily!=null){
                 String hex=daily.optString("paintHex","");
+                if(!hex.matches("#[0-9a-fA-F]{6}"))SupportLogs.note(context,"club_artwork","Voiture neutre · couleur absente du garage");
                 if(hex.matches("#[0-9a-fA-F]{6}")){
                     Bitmap original=BitmapFactory.decodeResource(context.getResources(),R.drawable.pp406_start_realistic);
                     if(original!=null){
@@ -35,7 +37,10 @@ final class DailyCarArtwork {
                     }
                 }
             }
-        }catch(Exception ignored){/* Club absent, signed out or older catalogue: neutral car. */}
+        }catch(Exception e){
+            // Club absent, signed out, older catalogue or unknown signature: neutral car, reason kept for support.
+            SupportLogs.note(context,"club_artwork","Voiture neutre · "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));
+        }
         return new Result(BitmapFactory.decodeResource(context.getResources(),R.drawable.pp406_start_neutral),"");
     }
 

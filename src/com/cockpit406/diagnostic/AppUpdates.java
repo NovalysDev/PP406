@@ -111,7 +111,17 @@ public final class AppUpdates {
         throw new IOException("Téléchargement impossible après plusieurs essais : "+last.getMessage(),last);
     }
     public static void setSource(Context context,String source)throws IOException{checkedUrl(source);context.getSharedPreferences("app_updates",0).edit().putString("source",source).apply();}
-    public static String source(Context context){return DEFAULT_SOURCE;}
+    /** Catalogues séparés : une version peut sortir pour la tablette sans le smartphone, et inversement. */
+    public static final String TABLET_SOURCE="https://406coupeclub.novalysdev.fr/pp406/updates/release-tablette.json";
+    public static final String PHONE_SOURCE="https://406coupeclub.novalysdev.fr/pp406/updates/release-smartphone.json";
+    /** Même critère que l'affichage smartphone de PP406 (largeur la plus petite sous 600 dp). */
+    public static boolean phone(Context context){return context.getResources().getConfiguration().smallestScreenWidthDp<600;}
+    public static String source(Context context){return phone(context)?PHONE_SOURCE:TABLET_SOURCE;}
+    /** Catalogue de cet appareil ; sans catalogue propre sur le serveur (HTTP 404), l'ancien catalogue commun. */
+    public static Release check(Context context)throws Exception{
+        try{return check(source(context));}
+        catch(IOException e){if(String.valueOf(e.getMessage()).startsWith("Serveur HTTP 404"))return check(DEFAULT_SOURCE);throw e;}
+    }
     /** Message clair (07/12/2026) : « No address associated with hostname » veut dire « pas d’Internet sur cet appareil ». */
     static String why(Exception e){
         for(Throwable t=e;t!=null;t=t.getCause()){
@@ -146,9 +156,9 @@ public final class AppUpdates {
         void show(){dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);dialog.show();check();handler.post(new Runnable(){public void run(){if(!dialog.isShowing())return;install.setEnabled(ready!=null&&!downloading&&!busy.getAsBoolean());handler.postDelayed(this,500);}});}
         void ui(Runnable task){activity.runOnUiThread(()->{if(dialog.isShowing()&&!activity.isFinishing())task.run();});}
         void check(){
-            if(downloading)return;final String address=AppUpdates.source(activity);ready=null;release=null;install.setEnabled(false);check.setEnabled(false);downloading=true;progress.setIndeterminate(true);status.setText("Connexion au serveur de mise à jour…");
+            if(downloading)return;ready=null;release=null;install.setEnabled(false);check.setEnabled(false);downloading=true;progress.setIndeterminate(true);status.setText("Connexion au serveur de mise à jour…");
             new Thread(()->{
-                try{Release r=AppUpdates.check(address);int installed=activity.getPackageManager().getPackageInfo(PACKAGE,0).versionCode;
+                try{Release r=AppUpdates.check(activity);int installed=activity.getPackageManager().getPackageInfo(PACKAGE,0).versionCode;
                     ui(()->{release=r;progress.setIndeterminate(false);progress.setProgress(0);if(r.code<=installed){status.setText("PP406 "+BuildInfo.VERSION+" est à jour sur ce serveur.");check.setText("Vérifier à nouveau");check.setOnClickListener(v->check());}else{status.setText("Version "+r.version+" disponible · "+(r.bytes/1024)+" Ko\n"+r.notes);check.setText("Télécharger "+r.version);check.setOnClickListener(v->download());}});
                 }catch(Exception e){ui(()->status.setText("Mise à jour indisponible : "+why(e)));}
                 finally{downloading=false;ui(()->{progress.setIndeterminate(false);check.setEnabled(true);});}

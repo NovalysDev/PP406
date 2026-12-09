@@ -93,10 +93,15 @@ public final class StartupActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();resumed=true;RemoteUpdatesService.visible=true;
+        // Passerelle Bluetooth PP406-LEXIA (08/12/2026) : quand la LEXIA y devient prête, la recherche repart aussitôt.
+        BleLexiaGateway gateway=BleLexiaGateway.get(this);
+        gateway.setListener(()->handler.post(()->{if(!destroyed&&!opened&&resumed&&!probing&&(gateway.lexiaReady()||gateway.displayOnly()))search();}));
+        gateway.screenShown();
         if(restartWhenResumed){restartWhenResumed=false;handler.post(this::search);}
     }
     @Override protected void onPause(){
         resumed=false;RemoteUpdatesService.visible=false;
+        BleLexiaGateway.get(this).screenHidden();
         if(!opened&&!destroyed){restartWhenResumed=true;cancelAutoOpen();cancelRetry();}
         super.onPause();
     }
@@ -214,6 +219,7 @@ public final class StartupActivity extends Activity {
 
     private void show(String title,String description,int color,boolean scanning){
         if(destroyed||opened)return;
+        SupportLogs.note(this,"startup_screen",title+" · "+description);
         status.setText(title);status.setTextColor(color);detail.setText(description);
         progress.setVisibility(scanning?View.VISIBLE:View.INVISIBLE);
     }
@@ -237,7 +243,28 @@ public final class StartupActivity extends Activity {
             if(found!=null){show("Plusieurs LEXIA détectées","Ne laisse branchée qu’une seule sonde.",AMBER,false);retryLater(3000);return;}
             found=device;
         }
-        if(found==null){show("En attente de la LEXIA…","Branche la sonde à la tablette en USB ; elle sera détectée automatiquement.",WHITE,true);retryLater(2000);return;}
+        if(found==null){
+            BleLexiaGateway gateway=BleLexiaGateway.get(this);
+            // Connecté en second à la passerelle (08/12/2026) : l'autre appareil commande, celui-ci affiche les mêmes valeurs.
+            if(gateway.displayOnly()){
+                show("Affichage de l’autre appareil","La passerelle Bluetooth est commandée par l’appareil connecté en premier ; ses valeurs s’affichent ici.",LIME,false);
+                handler.postDelayed(()->openDiagnostic("affichage par la passerelle Bluetooth"),800);return;
+            }
+            if(gateway.lexiaReady()&&!DiagnosticLease.held()&&!FaultMonitorService.active()){
+                probing=true;
+                show("Détection du firmware…","Lecture de la sonde LEXIA par la passerelle Bluetooth.",WHITE,false);
+                startFirmwareBar(attempt);
+                new Thread(()->readVersion(attempt,null),"PP406-startup-lexia").start();
+                return;
+            }
+            // Passerelle Bluetooth (08/12/2026) : recherchée et connectée toute seule, comme un câble qu'on branche.
+            askBluetoothOnce();gateway.connect();
+            show("En attente de la LEXIA…",gateway.connected()
+                ?"Passerelle Bluetooth "+gateway.name()+" connectée : branche la LEXIA dessus (ou sur la tablette en USB), elle sera détectée automatiquement."
+                :"Branche la sonde en USB, ou sur la passerelle Bluetooth "+gateway.name()+" : elle sera détectée automatiquement."
+                +(gateway.problem().isEmpty()?"":"\n"+gateway.problem()),WHITE,true);
+            retryLater(2000);return;
+        }
         if(!manager.hasPermission(found)){
             if(!permissionPending){
                 permissionPending=true;
@@ -266,15 +293,15 @@ public final class StartupActivity extends Activity {
         String title,description,firmware=null;int color;boolean compatible=false,incompatible=false;
         DiagnosticLease.Token lease=DiagnosticLease.acquire();
         if(lease==null){title="LEXIA déjà utilisée";description="Une session de diagnostic est en cours.";color=AMBER;}
-        else try(DiagnosticLease.Token ignored=lease;AndroidLexiaUsb usb=new AndroidLexiaUsb(manager,device,(direction,data)->{})){
-            VciUsbProtocol protocol=new VciUsbProtocol(usb,15000,(elapsed,limit)->{});
+        else try(DiagnosticLease.Token ignored=lease;AndroidLexiaUsb usb=device==null?null:new AndroidLexiaUsb(manager,device,(direction,data)->{})){
+            LexiaChannel protocol=usb!=null?new VciUsbProtocol(usb,15000,(elapsed,limit)->{}):BleLexiaGateway.get(this).open(15000,(elapsed,limit)->{});
             LexiaStartupProbe.Result result=LexiaStartupProbe.read(protocol::exchange);
             compatible=result.compatible;
             if(compatible){firmware=result.firmware;title="";description="";color=LIME;}
             else{incompatible=true;title="LEXIA détectée · firmware incompatible";
                 description=result.incompatibilityDescription();color=AMBER;}
         }catch(Exception error){title="LEXIA détectée · lecture impossible";
-            description="Vérifie la liaison USB. Nouvelle tentative automatique.";color=AMBER;}
+            description=device==null?"Vérifie la passerelle Bluetooth et la LEXIA branchée dessus. Nouvelle tentative automatique.":"Vérifie la liaison USB. Nouvelle tentative automatique.";color=AMBER;}
         final String resultTitle=title,resultDescription=description,resultFirmware=firmware;final int resultColor=color;final boolean resultCompatible=compatible,resultIncompatible=incompatible;
         handler.post(()->{
             probing=false;
@@ -342,12 +369,24 @@ public final class StartupActivity extends Activity {
         }));
         dialog.show();
     }
+    private boolean bluetoothAsked;
+    /** Une seule fois par lancement : Android demande l'accès Bluetooth (ou la localisation avant Android 12). */
+    private void askBluetoothOnce(){
+        if(bluetoothAsked)return;bluetoothAsked=true;
+        String[] missing=BleLexiaGateway.missingPermissions(this);
+        if(missing.length>0)requestPermissions(missing,GatewayPicker.REQUEST_SCAN);
+    }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(request,permissions,results);
+        if(request==GatewayPicker.REQUEST_SCAN&&!destroyed){BleLexiaGateway.get(this).connect();if(!opened&&resumed&&!probing)search();}
+    }
     private void openDiagnostic(String cause){
         if(destroyed||opened)return;opened=true;
         android.util.Log.i("PP406","Ouverture du diagnostic · "+cause);generation++;cancelAutoOpen();
         startActivity(new Intent(this,UsbDiagnosticActivity.class).setData(garageLink).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP));finish();
     }
     @Override protected void onDestroy(){
+        BleLexiaGateway.get(this).setListener(null);
         destroyed=true;generation++;cancelAutoOpen();cancelRetry();handler.removeCallbacksAndMessages(null);
         try{unregisterReceiver(receiver);}catch(IllegalArgumentException ignored){}
         super.onDestroy();

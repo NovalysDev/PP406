@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import java.util.List;
 
@@ -18,6 +19,8 @@ public final class StartupChecklistView extends View {
     private final float density;
     /** Raison pour laquelle le contrôle ne s'applique pas à cette voiture, ou null. */
     private String outOfScope;
+    /** Géométrie du dernier dessin et ordonnée du dernier appui : sert à savoir quelle ligne a été touchée. */
+    private float drawnPad = -1, drawnRow = -1, touchY = -1;
 
     public StartupChecklistView(Context context, StartupChecklist checklist) {
         super(context);
@@ -36,6 +39,36 @@ public final class StartupChecklistView extends View {
         outOfScope = reason;
         setContentDescription(reason == null ? "Contrôle au démarrage : toucher pour le détail" : "Contrôle au démarrage réservé au V6 3.0 ES9J4");
         invalidate();
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) touchY = event.getY();
+        return super.onTouchEvent(event);
+    }
+
+    /**
+     * Ligne touchée au dernier appui, si son statut est affiché et qu'elle porte au moins un défaut ; sinon null
+     * (08/12/2026 : toucher « Batterie · fugitif » doit ouvrir ce défaut, pas seulement la liste).
+     * Un appui tout près d'une ligne voisine en défaut la retient aussi : les lignes sont petites en roulant.
+     */
+    public StartupChecklist.Item touchedFaultItem() {
+        if (outOfScope != null || drawnRow <= 0 || touchY < 0) return null;
+        float position = StartupChecklist.linePosition(touchY, drawnPad, drawnRow);
+        int index = (int) Math.floor(position);
+        float inside = position - index;
+        StartupChecklist.Item item = faultAt(index);
+        if (item != null) return item;
+        if (inside < 0.4f) return faultAt(index - 1);
+        if (inside > 0.6f) return faultAt(index + 1);
+        return null;
+    }
+
+    private StartupChecklist.Item faultAt(int index) {
+        List<StartupChecklist.Item> lines = checklist.lines();
+        if (index < 0 || index >= lines.size()) return null;
+        StartupChecklist.Item item = lines.get(index);
+        if (checklist.visibleStatus(index, SystemClock.elapsedRealtime()) == StartupChecklist.Status.WAITING || item.faults().isEmpty()) return null;
+        return item;
     }
 
     private static int color(StartupChecklist.Status status) {
@@ -75,6 +108,7 @@ public final class StartupChecklistView extends View {
         float row = Math.min(27 * density, (height - pad) / (lines.size() + 1.4f));
         float size = Math.min(18f * density, row * 0.78f);
         size = fitWidth(lines, size, width, pad);
+        drawnPad = pad; drawnRow = row;
 
         text.setTextSize(size * 1.05f);
         text.setFakeBoldText(true);

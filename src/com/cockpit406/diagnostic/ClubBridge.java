@@ -7,13 +7,20 @@ import android.database.Cursor;
 import android.net.Uri;
 import org.json.*;
 import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Locale;
 
 /** The companion publishes metadata only. This bridge never opens USB or downloads a PDF. */
 public final class ClubBridge {
     static final String AUTHORITY="com.novalysapps.coupe406club.pp406";
     static final String PACKAGE="com.novalysapps.coupe406club";
-    static final String CERT="fd33c06139bcbd2028f3ff7f9ef264048c47eb6b1630e58e7234198e0cac8b74";
+    /** Clé du Club installé directement (tablette) et clé de Google Play (Play App Signing). */
+    static final Set<String> CERTS=new HashSet<>(Arrays.asList(
+        "fd33c06139bcbd2028f3ff7f9ef264048c47eb6b1630e58e7234198e0cac8b74",
+        // Club 1.3.0 du Play Store (smartphone, 08/12/2026) : clé de diffusion Google.
+        "c66407379f3625a0f587b8b0aa38aa19669b22e20f278da7cd1c9c0d95817d03"));
     public static final class Catalog {
         public final JSONArray vehicles,documents;
         Catalog(JSONArray vehicles,JSONArray documents){this.vehicles=vehicles;this.documents=documents;}
@@ -30,9 +37,18 @@ public final class ClubBridge {
         }
     }
     public static String normalizeVin(String vin){return vin==null?"":vin.replaceAll("\\s","").toUpperCase(Locale.ROOT);}
+    @SuppressWarnings("deprecation")
     public static void verify(Context context)throws Exception{
-        PackageInfo info=context.getPackageManager().getPackageInfo(PACKAGE,PackageManager.GET_SIGNATURES);
-        if(info.signatures==null||info.signatures.length!=1||!CERT.equals(VciUsbProtocol.hex(MessageDigest.getInstance("SHA-256").digest(info.signatures[0].toByteArray()))))throw new SecurityException("Signature du Club non reconnue");
+        PackageManager manager=context.getPackageManager();
+        android.content.pm.Signature[] signers;
+        if(android.os.Build.VERSION.SDK_INT>=28){
+            PackageInfo info=manager.getPackageInfo(PACKAGE,PackageManager.GET_SIGNING_CERTIFICATES);
+            signers=info.signingInfo==null?null:info.signingInfo.getApkContentsSigners();
+        }else signers=manager.getPackageInfo(PACKAGE,PackageManager.GET_SIGNATURES).signatures;
+        if(signers==null||signers.length!=1)throw new SecurityException("Signature du Club illisible");
+        String digest=VciUsbProtocol.hex(MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray()));
+        // L'empreinte d'un certificat est publique : la noter permet d'ajouter la clé d'un autre canal.
+        if(!CERTS.contains(digest))throw new SecurityException("Signature du Club non reconnue · empreinte "+digest);
     }
     private static JSONObject query(Context context,String path)throws Exception{
         try(Cursor cursor=context.getContentResolver().query(Uri.parse("content://"+AUTHORITY+"/v1/"+path),new String[]{"json"},null,null,null)){
