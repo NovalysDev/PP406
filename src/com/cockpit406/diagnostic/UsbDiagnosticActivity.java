@@ -214,6 +214,8 @@ public final class UsbDiagnosticActivity extends Activity {
     private final Set<String> identityMatches=new LinkedHashSet<>(),identityFirst=new LinkedHashSet<>();
     private String identityConfirmedVin="";
     private AlertDialog identityMismatchDialog;
+    /** Fenêtre « Identifier la voiture » ouverte : fermée dès qu'une voiture du garage avec son VIN est choisie. */
+    private AlertDialog vehicleIdentityDialog;
     private String requestedClubCarId;
 
     private final Map<String,Double> highAlerts=new LinkedHashMap<>();
@@ -1533,7 +1535,7 @@ public final class UsbDiagnosticActivity extends Activity {
     private void reofferGarageAfterStop(int attempt){
         if(destroyed||!resumed)return;
         if((running||DiagnosticLease.held())&&attempt<40){handler.postDelayed(()->reofferGarageAfterStop(attempt+1),250);return;}
-        if(!offerGarageChoice(this::connectGlobal))showVehicleIdentity(this::connectGlobal);
+        askVehicle(this::connectGlobal);
     }
     /** Ligne ajoutée au résultat du scan : ce que la vérification de la voiture a trouvé. */
     private String identityCheckLine(){
@@ -2593,17 +2595,29 @@ public final class UsbDiagnosticActivity extends Activity {
         clearScanReadings();restoreRememberedProfiles();restoreScanEquipment();rebuildModuleButtons();showTab(0);
     }
     private boolean vehicleContextReady(){return VehicleArchitecture.ready(vehicleVin,vehicleArchitecture());}
-    private void requestVehicleContext(Runnable next){
-        if(!VehicleEcuMemory.validVin(vehicleVin)){
-            if(!offerGarageChoice(()->requestVehicleContext(next)))showVehicleIdentity(()->requestVehicleContext(next));
+    /**
+     * VIN inconnu : le garage du Club est lu d'abord (09/12/2026). Avant, la fenêtre du VIN s'ouvrait si le garage
+     * n'était pas encore chargé, puis le garage apparaissait par-dessus : la voiture choisie, la fenêtre restait.
+     */
+    private void askVehicle(Runnable next){
+        if(clubCatalog==null||clubLoading){
+            refreshClub(()->{
+                if(destroyed||!resumed)return;
+                if(VehicleEcuMemory.validVin(vehicleVin)){if(next!=null)next.run();return;}
+                if(!offerGarageChoice(next))showVehicleIdentity(next);
+            });
             return;
         }
+        if(!offerGarageChoice(next))showVehicleIdentity(next);
+    }
+    private void requestVehicleContext(Runnable next){
+        if(!VehicleEcuMemory.validVin(vehicleVin)){askVehicle(()->requestVehicleContext(next));return;}
         if(!VehicleArchitecture.ready(vehicleVin,vehicleArchitecture())){showVehicleArchitecture(next);return;}
         applyArchitecturePlan();if(next!=null)next.run();
     }
     private void showVehicleArchitecture(Runnable next){
         if(running||DiagnosticLease.held()||permissionPending){setStatus("Arrête la lecture avant de changer le type du véhicule",AMBER);return;}
-        if(!VehicleEcuMemory.validVin(vehicleVin)){showVehicleIdentity(()->showVehicleArchitecture(next));return;}
+        if(!VehicleEcuMemory.validVin(vehicleVin)){askVehicle(()->showVehicleArchitecture(next));return;}
         String[] labels={"Non multiplexée","Semi-multiplexée","Full multiplexée","Je ne sais pas"};
         String[] keys={"nonmux","semi","full","unknown"};
         new AlertDialog.Builder(this).setTitle("Type de la 406 Coupé · à confirmer")
@@ -2669,6 +2683,9 @@ public final class UsbDiagnosticActivity extends Activity {
                     setStatus("VIN absent de cette voiture du garage · saisis-le une fois",AMBER);
                     showVehicleIdentity(next);return;
                 }
+                if(vehicleIdentityDialog!=null&&vehicleIdentityDialog.isShowing()){
+                    vehicleIdentityDialog.dismiss();SupportLogs.note(this,"garage_choice","fenêtre du VIN fermée · VIN repris du Club");
+                }
                 setStatus("Garage · "+garageLabel()+" · VIN et OPR repris du Club",LIME);
                 if(next!=null)handler.post(next);
             }).create();
@@ -2701,6 +2718,8 @@ public final class UsbDiagnosticActivity extends Activity {
         });
     }
     private void showVehicleIdentity(Runnable selected){
+        // Une seule fenêtre du VIN à la fois : la précédente est remplacée.
+        if(vehicleIdentityDialog!=null&&vehicleIdentityDialog.isShowing())vehicleIdentityDialog.dismiss();
         LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(20),dp(8),dp(20),dp(8));
         EditText vin=new EditText(this);vin.setSingleLine();vin.setHint("VIN obligatoire · 17 caractères");vin.setText(vehicleVin);body.addView(vin);
         EditText dam=new EditText(this);dam.setSingleLine();dam.setHint("OPR / DAM · conseillé, facultatif");dam.setText(vehicleDam);body.addView(dam);
@@ -2708,6 +2727,7 @@ public final class UsbDiagnosticActivity extends Activity {
             +"puis retenu, et sert à vérifier à chaque branchement que la voiture branchée est bien celle choisie. "
             +"L’OPR (sous le capot, sur la tête d’amortisseur) est conseillé mais facultatif.",14,MUTED));
         AlertDialog identityDialog=new AlertDialog.Builder(this).setTitle("Identifier la voiture").setView(body).setCancelable(false).setNegativeButton("Annuler",null).setNeutralButton("Type de multiplexage",(d,w)->showVehicleArchitecture(null)).setPositiveButton("Enregistrer",null).create();
+        vehicleIdentityDialog=identityDialog;identityDialog.setOnDismissListener(d->{if(vehicleIdentityDialog==identityDialog)vehicleIdentityDialog=null;});
         deferKeyboard(identityDialog,body);identityDialog.show();identityDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!VehicleEcuMemory.validVin(vin.getText().toString())){vin.setError("Saisis un VIN valide de 17 caractères");return;}            applyVehicleIdentity(vin.getText().toString(),dam.getText().toString());identityDialog.dismiss();setStatus(garageLabel(),selectedCarId.isEmpty()?AMBER:LIME);if(selected!=null)selected.run();
         });
