@@ -97,10 +97,7 @@ public final class BleLexiaGateway {
     public String name() { return prefs.getString("name", "PP406-LEXIA"); }
     public boolean chosen() { return !address().isEmpty(); }
     /** Passerelle connectée, appairée, LEXIA branchée dessus, et cet appareil la commande. */
-    public boolean lexiaReady() { return ready && lexia == 1 && role != ROLE_DISPLAY; }
-    /** État de la prise USB vu par la passerelle : -1 inconnu, 0 rien de détecté, 1 LEXIA prête, 2 appareil refusé. */
-    public int lexiaState() { return ready ? lexia : -1; }
-    /** Connecté en second : affiche ce que lit l'appareil qui commande, sans rien demander à la voiture. */
+    public boolean lexiaReady() { return ready && lexia == 1 && role != ROLE_DISPLAY; }    /** Connecté en second : affiche ce que lit l'appareil qui commande, sans rien demander à la voiture. */
     public boolean displayOnly() { return ready && role == ROLE_DISPLAY; }
     /** Autres appareils connectés à la passerelle en même temps que celui-ci. */
     public int othersConnected() { return ready ? others : 0; }

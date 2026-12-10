@@ -91,16 +91,6 @@ public final class StartupActivity extends Activity {
         super.onNewIntent(intent);rememberGarageIntent(intent);
         if(intent!=null&&intent.getData()!=null)setIntent(intent);
     }
-    /** Ce que la passerelle voit sur sa prise USB (09/12/2026 : LEXIA branchée, rien de détecté). */
-    private static String gatewayUsbAdvice(int state){
-        if(state==2)return "\nLa passerelle voit un appareil USB, mais ce n’est pas une LEXIA (103A:F008 attendu). Débranche-le et branche la LEXIA.";
-        if(state==0)return "\nLa passerelle ne détecte RIEN sur sa prise USB. Vérifie :"
-            +"\n• la LEXIA est sur la prise USB « native » de l’ESP32 (souvent marquée USB ou OTG), pas sur la prise COM / UART ;"
-            +"\n• l’adaptateur OTG est bien enfoncé ;"
-            +"\n• cette prise fournit le 5 V : sur beaucoup de cartes ESP32-S3, il faut souder le pont « IN-OUT » (ou « USB-OTG ») près des prises."
-            +"\nTest : branche une clé USB à la place de la LEXIA. Si ce message devient « appareil USB, mais ce n’est pas une LEXIA », la prise marche.";
-        return "\nÉtat de sa prise USB en attente… Branche la LEXIA dessus (ou sur la tablette en USB), elle sera détectée automatiquement.";
-    }
     @Override protected void onResume(){
         super.onResume();resumed=true;RemoteUpdatesService.visible=true;
         // Journaux envoyés dès l'écran d'attente (09/12/2026) : sans LEXIA, l'écran de diagnostic ne s'ouvre jamais.
@@ -272,7 +262,7 @@ public final class StartupActivity extends Activity {
             // Passerelle Bluetooth (08/12/2026) : recherchée et connectée toute seule, comme un câble qu'on branche.
             askBluetoothOnce();gateway.connect();
             show("En attente de la LEXIA…",gateway.connected()
-                ?"Passerelle Bluetooth "+gateway.name()+" connectée."+gatewayUsbAdvice(gateway.lexiaState())
+                ?"Passerelle Bluetooth "+gateway.name()+" connectée : branche la LEXIA dessus (ou sur la tablette en USB), elle sera détectée automatiquement."
                 :"Branche la sonde en USB, ou sur la passerelle Bluetooth "+gateway.name()+" : elle sera détectée automatiquement."
                 +(gateway.problem().isEmpty()?"":"\n"+gateway.problem()),WHITE,true);
             retryLater(2000);return;
